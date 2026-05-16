@@ -10,7 +10,7 @@ use std::ffi::{CString, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PLUGIN_NAME: &[u8] = b"AI Opponent Probe\0";
-const PLUGIN_VERSION: &[u8] = b"0.5.0\0";
+const PLUGIN_VERSION: &[u8] = b"0.6.0\0";
 
 #[cfg(windows)]
 const MAX_PATH: usize = 260;
@@ -408,6 +408,14 @@ unsafe extern "system" fn delayed_probe_thread(parameter: *mut c_void) -> u32 {
     log_process_diagnostics(mod_path);
     log_code_probes(mod_path, "after_20s");
     append_log_line(mod_path, "delayed_probe after_20s end");
+
+    unsafe {
+        Sleep(20_000);
+    }
+    append_log_line(mod_path, "delayed_probe after_40s begin");
+    log_process_diagnostics(mod_path);
+    log_code_probes(mod_path, "after_40s");
+    append_log_line(mod_path, "delayed_probe after_40s end");
     0
 }
 
