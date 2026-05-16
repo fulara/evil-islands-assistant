@@ -314,6 +314,44 @@ Packet-sniffing route:
 4. Diff payloads and search for changing little-endian floats/ints correlated with position.
 
 Risk: position may be delta-compressed, quantized, encrypted/obfuscated, or only sent as commands rather than absolute world coordinates. Network sniffing is attractive because it avoids process memory reads, but it may still require protocol reverse engineering and may not identify “leader” as cleanly as in-process addon hooks.
+ 
+ ## Overlay route
+ 
+ The overlay path is a good parallel fallback while EIStarter/Lua reverse engineering runs, because it does not require decoded game memory on day one.
+ 
+ Model:
+ 
+ ```text
+ Commander hotkey -> local control protocol -> companion-side overlay/input agent -> companion game window
+ ```
+ 
+ The overlay is not an in-game UI. It is an external always-on-top control/status window next to the companion client. It owns automation state and sends Wine/X11/Windows input to the companion game window.
+ 
+ What it can prove early:
+ 
+ - global hotkey capture works outside Evil Islands;
+ - companion window discovery/focus works;
+ - generated keyboard/mouse input reaches the right client;
+ - action slots can be selected;
+ - panic/disable state is reliable;
+ - two local clients or two VMs can be controlled without stealing the player's input.
+ 
+ What it cannot solve by itself:
+ 
+ - robust follow needs leader and companion positions;
+ - robust targeted spells need either target selection, screen-space projection, or an engine/memory/Lua path;
+ - OCR/image recognition can be used as a last resort, but should not be the primary state source unless in-process routes fail.
+ 
+ First overlay spike:
+ 
+ 1. Launch two clients or one client plus a dummy target window.
+ 2. Bind commander hotkeys `G+1`, `G+S`, `G+P`.
+ 3. Send commands over localhost/TCP to the companion-side process.
+ 4. Companion-side process focuses only the configured window and sends deterministic test input.
+ 5. `G+P` must stop all queued and future generated input immediately.
+ 
+ If this works, it becomes the skeleton for the final companion even if the state source later becomes Lua, memory, or packet-derived.
+ 
 
 ## Technical spikes
 These must be validated before implementation hardens around any approach.
@@ -340,6 +378,7 @@ Success criteria:
 
 - companion agent can send a movement click/key to the companion client;
 - agent can select spell slots `1..8`;
+- overlay/input agent can capture hotkeys and route commands without interfering with the player client;
 - panic immediately stops further generated input.
 
 ### Spike 4: memory state read
@@ -378,6 +417,7 @@ Prefer signature scanning over hardcoded addresses if feasible.
 
 - Can two Wine prefixes on one Linux host run two Evil Islands clients reliably, or are two VMs cleaner?
 - Does input automation work with Wine + DirectInput for this game?
+- Can an external overlay/input agent reliably control only the companion client without focus stealing or mouse-coordinate scaling bugs?
 - Can leader and companion positions be read from the companion process alone?
 - Is there an EIStarter/Lua or addon-level function for issuing movement/cast commands, avoiding simulated input?
 - Which Evil Islands version should become the first supported profile?
