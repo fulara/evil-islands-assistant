@@ -5,14 +5,19 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
-use std::ffi::c_void;
+use std::ffi::{CString, c_void};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PLUGIN_NAME: &[u8] = b"AI Opponent Probe\0";
-const PLUGIN_VERSION: &[u8] = b"0.4.0\0";
+const PLUGIN_VERSION: &[u8] = b"0.5.0\0";
 
 #[cfg(windows)]
 const MAX_PATH: usize = 260;
 
+
+#[cfg(windows)]
+static RESAMPLE_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 const CODE_PROBES: &[(&str, usize, usize)] = &[
@@ -63,6 +68,16 @@ unsafe extern "system" {
     fn GetModuleHandleA(module_name: *const c_char) -> *mut c_void;
     fn GetModuleFileNameA(module: *mut c_void, filename: *mut c_char, size: u32) -> u32;
     fn GetCurrentDirectoryA(buffer_length: u32, buffer: *mut c_char) -> u32;
+    fn Sleep(milliseconds: u32);
+    fn CreateThread(
+        thread_attributes: *const c_void,
+        stack_size: usize,
+        start_address: unsafe extern "system" fn(*mut c_void) -> u32,
+        parameter: *mut c_void,
+        creation_flags: u32,
+        thread_id: *mut u32,
+    ) -> *mut c_void;
+    fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
 #[cfg(windows)]
@@ -74,6 +89,12 @@ unsafe extern "system" {
         module_info: *mut ModuleInfo,
         cb: u32,
     ) -> i32;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ProbeThreadContext {
+    mod_path: Option<CString>,
 }
 
 fn mod_path_from_ptr(mod_path: *const c_char) -> Option<PathBuf> {
@@ -365,6 +386,75 @@ fn log_code_probes(mod_path: *const c_char, phase: &str) {
 }
 
 #[cfg(windows)]
+unsafe extern "system" fn delayed_probe_thread(parameter: *mut c_void) -> u32 {
+    let context = unsafe { Box::from_raw(parameter.cast::<ProbeThreadContext>()) };
+    let mod_path = context
+        .mod_path
+        .as_ref()
+        .map_or(std::ptr::null(), |value| value.as_ptr());
+
+    unsafe {
+        Sleep(5_000);
+    }
+    append_log_line(mod_path, "delayed_probe after_5s begin");
+    log_process_diagnostics(mod_path);
+    log_code_probes(mod_path, "after_5s");
+    append_log_line(mod_path, "delayed_probe after_5s end");
+
+    unsafe {
+        Sleep(15_000);
+    }
+    append_log_line(mod_path, "delayed_probe after_20s begin");
+    log_process_diagnostics(mod_path);
+    log_code_probes(mod_path, "after_20s");
+    append_log_line(mod_path, "delayed_probe after_20s end");
+    0
+}
+
+#[cfg(windows)]
+fn start_delayed_probe_thread(mod_path: *const c_char) {
+    if RESAMPLE_THREAD_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let owned = if mod_path.is_null() {
+        None
+    } else {
+        let bytes = unsafe { CStr::from_ptr(mod_path) }.to_bytes().to_vec();
+        CString::new(bytes).ok()
+    };
+
+    let context = Box::new(ProbeThreadContext { mod_path: owned });
+    let parameter = Box::into_raw(context).cast::<c_void>();
+    let handle = unsafe {
+        CreateThread(
+            std::ptr::null(),
+            0,
+            delayed_probe_thread,
+            parameter,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+
+    if handle.is_null() {
+        RESAMPLE_THREAD_STARTED.store(false, Ordering::SeqCst);
+        append_log_line(mod_path, "failed to start delayed_probe thread");
+        unsafe {
+            drop(Box::from_raw(parameter.cast::<ProbeThreadContext>()));
+        }
+        return;
+    }
+
+    unsafe {
+        CloseHandle(handle);
+    }
+}
+
+#[cfg(not(windows))]
+fn start_delayed_probe_thread(_mod_path: *const c_char) {}
+
+#[cfg(windows)]
 fn log_process_diagnostics(mod_path: *const c_char) {
     append_log_line(mod_path, "diagnostics begin");
     append_log_line(mod_path, &format!("pid={}", unsafe { GetCurrentProcessId() }));
@@ -393,6 +483,7 @@ pub unsafe extern "C" fn EntryAfterPatch(mod_path: *const c_char) -> c_int {
     append_log(mod_path, "EntryAfterPatch");
     log_process_diagnostics(mod_path);
     log_code_probes(mod_path, "after_addon_patches");
+    start_delayed_probe_thread(mod_path);
     0
 }
 
