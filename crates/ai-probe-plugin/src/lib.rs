@@ -1,0 +1,268 @@
+use std::ffi::{CStr, c_char, c_int};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+#[cfg(not(windows))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::ffi::c_void;
+
+const PLUGIN_NAME: &[u8] = b"AI Opponent Probe\0";
+const PLUGIN_VERSION: &[u8] = b"0.2.0\0";
+
+#[cfg(windows)]
+const MAX_PATH: usize = 260;
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ModuleInfo {
+    base_of_dll: *mut c_void,
+    size_of_image: u32,
+    entry_point: *mut c_void,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLocalTime(system_time: *mut WinSystemTime);
+    fn GetCurrentProcessId() -> u32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn GetModuleHandleA(module_name: *const c_char) -> *mut c_void;
+    fn GetModuleFileNameA(module: *mut c_void, filename: *mut c_char, size: u32) -> u32;
+    fn GetCurrentDirectoryA(buffer_length: u32, buffer: *mut c_char) -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "psapi")]
+unsafe extern "system" {
+    fn GetModuleInformation(
+        process: *mut c_void,
+        module: *mut c_void,
+        module_info: *mut ModuleInfo,
+        cb: u32,
+    ) -> i32;
+}
+
+fn mod_path_from_ptr(mod_path: *const c_char) -> Option<PathBuf> {
+    if mod_path.is_null() {
+        return None;
+    }
+
+    let path = unsafe { CStr::from_ptr(mod_path) };
+    if path.to_bytes().is_empty() {
+        return None;
+    }
+
+    Some(PathBuf::from(path.to_string_lossy().as_ref()))
+}
+
+fn log_path(mod_path: *const c_char) -> PathBuf {
+    let mut path = mod_path_from_ptr(mod_path).unwrap_or_else(|| PathBuf::from("."));
+    path.push("ai_probe.log");
+    path
+}
+
+fn c_string_ptr_for_log(value: *const c_char) -> String {
+    if value.is_null() {
+        return "<null>".to_owned();
+    }
+
+    let value = unsafe { CStr::from_ptr(value) };
+    if value.to_bytes().is_empty() {
+        return "<empty>".to_owned();
+    }
+
+    value.to_string_lossy().into_owned()
+}
+
+fn human_timestamp() -> String {
+    #[cfg(windows)]
+    {
+        let mut now = WinSystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+
+        unsafe {
+            GetLocalTime(&mut now);
+        }
+
+        return format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            now.year, now.month, now.day, now.hour, now.minute, now.second, now.milliseconds
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+
+        format!("unix_ms={timestamp_ms}")
+    }
+}
+
+fn append_log_line(mod_path: *const c_char, line: &str) {
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path(mod_path))
+    {
+        let _ = file.write_all(line.as_bytes());
+        let _ = file.write_all(b"\r\n");
+        let _ = file.flush();
+    }
+}
+
+fn append_log(mod_path: *const c_char, event: &str) {
+    let timestamp = human_timestamp();
+    let path_text = c_string_ptr_for_log(mod_path);
+    append_log_line(mod_path, &format!("{timestamp} {event} mod_path={path_text}"));
+}
+
+#[cfg(windows)]
+fn win_string_from_buffer(buffer: &[c_char], len: u32) -> String {
+    if len == 0 {
+        return "<unavailable>".to_owned();
+    }
+
+    let usable_len = usize::min(len as usize, buffer.len());
+    let bytes = &buffer[..usable_len];
+    let bytes = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), bytes.len()) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+fn current_directory() -> String {
+    let mut buffer = [0 as c_char; MAX_PATH];
+    let len = unsafe { GetCurrentDirectoryA(buffer.len() as u32, buffer.as_mut_ptr()) };
+    win_string_from_buffer(&buffer, len)
+}
+
+#[cfg(windows)]
+fn module_path(module: *mut c_void) -> String {
+    let mut buffer = [0 as c_char; MAX_PATH];
+    let len = unsafe { GetModuleFileNameA(module, buffer.as_mut_ptr(), buffer.len() as u32) };
+    win_string_from_buffer(&buffer, len)
+}
+
+#[cfg(windows)]
+fn module_info(module: *mut c_void) -> Option<ModuleInfo> {
+    if module.is_null() {
+        return None;
+    }
+
+    let mut info = ModuleInfo {
+        base_of_dll: std::ptr::null_mut(),
+        size_of_image: 0,
+        entry_point: std::ptr::null_mut(),
+    };
+
+    let ok = unsafe {
+        GetModuleInformation(
+            GetCurrentProcess(),
+            module,
+            &mut info,
+            std::mem::size_of::<ModuleInfo>() as u32,
+        )
+    };
+
+    if ok == 0 { None } else { Some(info) }
+}
+
+#[cfg(windows)]
+fn log_module(mod_path: *const c_char, label: &str, module_name: Option<&'static [u8]>) {
+    let module = unsafe {
+        match module_name {
+            Some(name) => GetModuleHandleA(name.as_ptr().cast()),
+            None => GetModuleHandleA(std::ptr::null()),
+        }
+    };
+
+    if module.is_null() {
+        append_log_line(mod_path, &format!("module {label}: <not loaded>"));
+        return;
+    }
+
+    let path = module_path(module);
+    if let Some(info) = module_info(module) {
+        append_log_line(
+            mod_path,
+            &format!(
+                "module {label}: handle={module:p} base={:p} size=0x{:X} entry={:p} path={path}",
+                info.base_of_dll, info.size_of_image, info.entry_point
+            ),
+        );
+    } else {
+        append_log_line(
+            mod_path,
+            &format!("module {label}: handle={module:p} path={path} info=<unavailable>"),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn log_process_diagnostics(mod_path: *const c_char) {
+    append_log_line(mod_path, "diagnostics begin");
+    append_log_line(mod_path, &format!("pid={}", unsafe { GetCurrentProcessId() }));
+    append_log_line(mod_path, &format!("current_directory={}", current_directory()));
+    log_module(mod_path, "process", None);
+    log_module(mod_path, "game.exe", Some(b"game.exe\0"));
+    log_module(mod_path, "addon.dll", Some(b"addon.dll\0"));
+    log_module(mod_path, "ai_probe_plugin.dll", Some(b"ai_probe_plugin.dll\0"));
+    append_log_line(mod_path, "diagnostics end");
+}
+
+#[cfg(not(windows))]
+fn log_process_diagnostics(mod_path: *const c_char) {
+    append_log_line(mod_path, "diagnostics unavailable on non-Windows target");
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn EntryBeforePatch(mod_path: *const c_char) -> c_int {
+    append_log(mod_path, "EntryBeforePatch");
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn EntryAfterPatch(mod_path: *const c_char) -> c_int {
+    append_log(mod_path, "EntryAfterPatch");
+    log_process_diagnostics(mod_path);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn AddonMustReloadConfig() -> bool {
+    false
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GetPluginVersion() -> *const c_char {
+    PLUGIN_VERSION.as_ptr().cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn GetPluginName() -> *const c_char {
+    PLUGIN_NAME.as_ptr().cast()
+}
