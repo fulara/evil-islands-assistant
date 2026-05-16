@@ -266,6 +266,16 @@ This means EIStarter gives us a realistic in-process integration path, but not a
 
 Addon changelog confirms useful script-level functions exist, including `GetPlayerOfUnit(unit)`, `NearestUnit(x, y, r, flags)`, `UnitsNearPoint(x, y, r, flags)`, and `DistancePointPoint(x1, y1, x2, y2)`. It does not document a direct `GetUnitPosition` function. Existing `.mob` data stores object `location` as a `Float3`, so live objects almost certainly have position data in memory, but the runtime offset still needs discovery.
 
+Observed no-mod probe result:
+
+- a Rust addon plugin loads successfully through `.0/config.reg` with `[DEV] Plugin=ai_probe_plugin.dll`;
+- the plugin runs inside `X:\Games\ei-starter\Engine\game.exe`, not the original GOG launcher path;
+- `game.exe` is based at `0x400000`, so hard-coded 32-bit code addresses from addon examples are meaningful in this environment;
+- startup and delayed probes at +5s, +20s, and +40s show the `AllowScriptsInMainMenu` patch changing as expected;
+- the specific gameplay-oriented Lua patch sites probed so far (`LuaGetPerkPrice`, `LuaGetModifiedDamage`, `LuaRecalcUnitStats`, `LuaRegenerateHpAndMp`, `LuaCalcRunningManaCost`, `LuaCalcAttackParams`) did not change under `.0` / no-mod even after entering a map and waiting.
+
+Current interpretation: plugin loading is proven, but the no-mod path does not yet demonstrate that the higher-level Lua gameplay replacement layer used by Universal Mod is active. The next research step is to reverse-engineer how Universal Mod activates and uses its `main.lua` / `lua/*.lua` path, then derive the minimal technical mod needed to exercise `GetPlayerOfUnit`-style helpers without dragging in the full gameplay rebalance.
+
 
 ## Network protocol research
 

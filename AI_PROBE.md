@@ -25,7 +25,8 @@ Logged data includes:
 - plugin entrypoint calls;
 - process id and current directory;
 - module base/size/entry/path for `game.exe`, `addon.dll`, and `ai_probe_plugin.dll`;
-- byte dumps around selected known game-code addresses before and after addon patches.
+- byte dumps around selected known game-code addresses before and after addon patches;
+- delayed resamples after roughly +5s, +20s, and +40s.
 
 ## Build prerequisites
 
@@ -113,3 +114,11 @@ Use this only when we intentionally want to test the same plugin under Universal
 ```
 
 Success means the Rust plugin loaded and addon called both entrypoints.
+
+Current observed result on `.0` / no-mod:
+
+- plugin loading is stable;
+- `AllowScriptsInMainMenu` is visibly patched by addon;
+- the specific gameplay-oriented Lua patch sites probed so far stayed unchanged across startup and delayed samples, even after entering a map.
+
+That result does **not** prove that no-mod has no useful script functionality. It only means these particular gameplay Lua wrapper sites do not obviously activate in the no-mod path. The next investigation should focus on how Universal Mod activates `main.lua` / `lua/*.lua`.

@@ -288,6 +288,51 @@ wine /path/to/EIStarter.exe
 
 If this fails, create a separate throwaway EIStarter test prefix, install only `dotnet48` + `vcrun2022`, and launch EIStarter there. Do not keep mutating the known-good base-game prefix indefinitely.
 
+
+## AI probe plugin notes
+
+Repository-side tooling now exists in `~/repos/evil-islands`:
+
+- `scripts/build-ai-probe-plugin.sh`
+- `scripts/attach-ai-probe-to-no-mod.sh`
+- `scripts/detach-ai-probe-from-no-mod.sh`
+- `scripts/attach-ai-probe-to-universal-mod.sh`
+
+Current preferred smoke-test path is **no mod** / `.0`, not Universal Mod.
+
+Key confirmed behaviors:
+
+- attaching `[DEV] Plugin=ai_probe_plugin.dll` to `mods/.0/config.reg` works;
+- the Rust plugin is loaded by addon inside `X:\Games\ei-starter\Engine\game.exe`;
+- the plugin can log before/after addon patch application and delayed samples at +5s, +20s, and +40s;
+- the no-mod probe does not, so far, show changes at the specific gameplay Lua patch sites borrowed from Universal Mod.
+
+Operational gotcha discovered during testing:
+
+- if a previous `game.exe` instance is still alive, it keeps `UDP 8888` bound and multiplayer hosting can fail or behave strangely even though EIStarter starts fine.
+- check with:
+  ```text
+  ss -lunp 'sport = :8888'
+  ```
+- if needed, kill the stale game process or stop the prefix:
+  ```text
+  kill <pid>
+  WINEPREFIX="$HOME/Games/evil-islands" wineserver -k
+  ```
+
+Current conclusion of the no-mod probe:
+
+- plugin loading is proven;
+- code-address probing in `game.exe` is viable;
+- startup patching is visible;
+- the remaining open question is not “can we inject code?” but “how does Universal Mod activate its Lua gameplay layer?”
+
+Next reverse-engineering step should focus on Universal Mod itself:
+
+1. decode and inspect `Universal-Mod/config.reg`;
+2. identify which config entries cause addon to load and execute `main.lua` / `lua/default.lua`;
+3. determine whether Lua gameplay replacement is gated by config sections, map type, script command activation, or a specific addon patch path;
+4. derive the minimal technical mod that enables `GetPlayerOfUnit`-class helpers without depending on Universal Mod gameplay changes.
 During Winetricks .NET installation, a Wine dialog like:
 
 ```text
