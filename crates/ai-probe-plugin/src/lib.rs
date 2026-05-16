@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::ffi::c_void;
 
 const PLUGIN_NAME: &[u8] = b"AI Opponent Probe\0";
-const PLUGIN_VERSION: &[u8] = b"0.3.0\0";
+const PLUGIN_VERSION: &[u8] = b"0.4.0\0";
 
 #[cfg(windows)]
 const MAX_PATH: usize = 260;
@@ -20,6 +20,18 @@ const CODE_PROBES: &[(&str, usize, usize)] = &[
     ("example_pk_patch", 0x00554144, 16),
     ("addon_hook_win_main", 0x006EC301, 16),
     ("addon_allow_scripts_in_main_menu", 0x0057C69F, 16),
+    ("lua_get_perk_price_0", 0x00527FF0, 16),
+    ("lua_get_perk_price_1", 0x00528050, 16),
+    ("lua_get_modified_damage_0", 0x00523D30, 16),
+    ("lua_get_modified_damage_1", 0x005285D0, 16),
+    ("lua_recalc_unit_stats_0", 0x00523E80, 16),
+    ("lua_recalc_unit_stats_1", 0x00523F50, 16),
+    ("lua_recalc_unit_stats_2", 0x00523E00, 16),
+    ("lua_regenerate_hp_mp", 0x00523740, 16),
+    ("lua_calc_running_mana_cost", 0x00548315, 16),
+    ("lua_calc_attack_params_0", 0x00555BA8, 16),
+    ("lua_calc_attack_params_1", 0x00538B74, 16),
+    ("lua_calc_attack_params_2", 0x00554139, 16),
 ];
 #[cfg(windows)]
 #[repr(C)]
@@ -231,6 +243,36 @@ fn log_module(mod_path: *const c_char, label: &str, module_name: Option<&'static
 }
 
 #[cfg(windows)]
+fn module_label_for_address(address: usize) -> String {
+    let modules: &[(&str, Option<&'static [u8]>)] = &[
+        ("game.exe", None),
+        ("addon.dll", Some(b"addon.dll\0")),
+        ("ai_probe_plugin.dll", Some(b"ai_probe_plugin.dll\0")),
+    ];
+
+    for (label, module_name) in modules.iter().copied() {
+        let module = unsafe {
+            match module_name {
+                Some(name) => GetModuleHandleA(name.as_ptr().cast()),
+                None => GetModuleHandleA(std::ptr::null()),
+            }
+        };
+
+        let Some(info) = module_info(module) else {
+            continue;
+        };
+
+        let base = info.base_of_dll as usize;
+        let end = base.saturating_add(info.size_of_image as usize);
+        if address >= base && address < end {
+            return format!("{label}+0x{:X}", address - base);
+        }
+    }
+
+    "<unknown-module>".to_owned()
+}
+
+#[cfg(windows)]
 fn bytes_to_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(bytes.len().saturating_mul(3).saturating_sub(1));
@@ -244,6 +286,22 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     }
 
     out
+}
+
+#[cfg(windows)]
+fn rel32_target(address: usize, bytes: &[u8]) -> Option<(char, usize, String)> {
+    let opcode = *bytes.first()?;
+    if opcode != 0xE8 && opcode != 0xE9 {
+        return None;
+    }
+    if bytes.len() < 5 {
+        return None;
+    }
+
+    let displacement = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let target = address.wrapping_add(5).wrapping_add_signed(displacement as isize);
+    let kind = if opcode == 0xE8 { 'C' } else { 'J' };
+    Some((kind, target, module_label_for_address(target)))
 }
 
 #[cfg(windows)]
@@ -277,13 +335,16 @@ fn log_code_probe(mod_path: *const c_char, phase: &str, label: &str, address: us
     }
 
     let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
-    append_log_line(
-        mod_path,
-        &format!(
-            "code_probe {phase} {label}: addr=0x{address:08X} len={len} bytes={}",
-            bytes_to_hex(bytes)
-        ),
+    let mut line = format!(
+        "code_probe {phase} {label}: addr=0x{address:08X} len={len} bytes={}",
+        bytes_to_hex(bytes)
     );
+    if let Some((kind, target, target_label)) = rel32_target(address, bytes) {
+        line.push_str(&format!(
+            " rel32={kind}MP target=0x{target:08X} target_label={target_label}"
+        ));
+    }
+    append_log_line(mod_path, &line);
 }
 
 #[cfg(windows)]
