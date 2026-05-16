@@ -8,11 +8,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::ffi::c_void;
 
 const PLUGIN_NAME: &[u8] = b"AI Opponent Probe\0";
-const PLUGIN_VERSION: &[u8] = b"0.2.0\0";
+const PLUGIN_VERSION: &[u8] = b"0.3.0\0";
 
 #[cfg(windows)]
 const MAX_PATH: usize = 260;
 
+
+#[cfg(windows)]
+const CODE_PROBES: &[(&str, usize, usize)] = &[
+    ("example_start_zone_patch", 0x004A5D17, 16),
+    ("example_pk_patch", 0x00554144, 16),
+    ("addon_hook_win_main", 0x006EC301, 16),
+    ("addon_allow_scripts_in_main_menu", 0x0057C69F, 16),
+];
 #[cfg(windows)]
 #[repr(C)]
 struct WinSystemTime {
@@ -223,6 +231,79 @@ fn log_module(mod_path: *const c_char, label: &str, module_name: Option<&'static
 }
 
 #[cfg(windows)]
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(3).saturating_sub(1));
+
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if index != 0 {
+            out.push(' ');
+        }
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+
+    out
+}
+
+#[cfg(windows)]
+fn log_code_probe(mod_path: *const c_char, phase: &str, label: &str, address: usize, len: usize) {
+    let Some(process_info) = module_info(unsafe { GetModuleHandleA(std::ptr::null()) }) else {
+        append_log_line(
+            mod_path,
+            &format!("code_probe {phase} {label}: skipped module_info_unavailable"),
+        );
+        return;
+    };
+
+    let base = process_info.base_of_dll as usize;
+    let end = base.saturating_add(process_info.size_of_image as usize);
+    let Some(read_end) = address.checked_add(len) else {
+        append_log_line(
+            mod_path,
+            &format!("code_probe {phase} {label}: skipped address_overflow addr=0x{address:08X} len={len}"),
+        );
+        return;
+    };
+
+    if address < base || read_end > end {
+        append_log_line(
+            mod_path,
+            &format!(
+                "code_probe {phase} {label}: skipped outside_module addr=0x{address:08X} len={len} module=0x{base:08X}..0x{end:08X}"
+            ),
+        );
+        return;
+    }
+
+    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+    append_log_line(
+        mod_path,
+        &format!(
+            "code_probe {phase} {label}: addr=0x{address:08X} len={len} bytes={}",
+            bytes_to_hex(bytes)
+        ),
+    );
+}
+
+#[cfg(windows)]
+fn log_code_probes(mod_path: *const c_char, phase: &str) {
+    append_log_line(mod_path, &format!("code_probes {phase} begin"));
+    for (label, address, len) in CODE_PROBES.iter().copied() {
+        log_code_probe(mod_path, phase, label, address, len);
+    }
+    append_log_line(mod_path, &format!("code_probes {phase} end"));
+}
+
+#[cfg(not(windows))]
+fn log_code_probes(mod_path: *const c_char, phase: &str) {
+    append_log_line(
+        mod_path,
+        &format!("code_probes {phase} unavailable on non-Windows target"),
+    );
+}
+
+#[cfg(windows)]
 fn log_process_diagnostics(mod_path: *const c_char) {
     append_log_line(mod_path, "diagnostics begin");
     append_log_line(mod_path, &format!("pid={}", unsafe { GetCurrentProcessId() }));
@@ -242,6 +323,7 @@ fn log_process_diagnostics(mod_path: *const c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn EntryBeforePatch(mod_path: *const c_char) -> c_int {
     append_log(mod_path, "EntryBeforePatch");
+    log_code_probes(mod_path, "before_addon_patches");
     0
 }
 
@@ -249,6 +331,7 @@ pub unsafe extern "C" fn EntryBeforePatch(mod_path: *const c_char) -> c_int {
 pub unsafe extern "C" fn EntryAfterPatch(mod_path: *const c_char) -> c_int {
     append_log(mod_path, "EntryAfterPatch");
     log_process_diagnostics(mod_path);
+    log_code_probes(mod_path, "after_addon_patches");
     0
 }
 

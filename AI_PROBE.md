@@ -14,11 +14,18 @@ GetPluginVersion
 GetPluginName
 ```
 
-On `EntryBeforePatch` and `EntryAfterPatch`, it appends one line to `ai_probe.log` under the active mod directory. When attached to Universal Mod, the log path is:
+On `EntryBeforePatch` and `EntryAfterPatch`, it appends diagnostics to `ai_probe.log` under the active mod directory. The current no-mod smoke-test path is:
 
 ```text
-~/Games/ei-starter/mods/Universal-Mod/ai_probe.log
+~/Games/ei-starter/mods/.0/ai_probe.log
 ```
+
+Logged data includes:
+
+- plugin entrypoint calls;
+- process id and current directory;
+- module base/size/entry/path for `game.exe`, `addon.dll`, and `ai_probe_plugin.dll`;
+- byte dumps around selected known game-code addresses before and after addon patches.
 
 ## Build prerequisites
 
@@ -62,22 +69,22 @@ UsingINIconfigs=True
 
 because Universal Mod and the normal “no mods” entry use `config.reg`, and `.ini` mode changes the mod list.
 
-## Attach to Universal Mod
+## Attach to no-mod entry
 
-Preferred path:
+Preferred smoke-test path:
 
 ```bash
-./scripts/attach-ai-probe-to-universal-mod.sh
+./scripts/attach-ai-probe-to-no-mod.sh
 ```
 
 This:
 
-1. copies `ai_probe_plugin.dll` into `~/Games/ei-starter/mods/Universal-Mod/`;
-2. backs up Universal Mod config to:
+1. copies `ai_probe_plugin.dll` into `~/Games/ei-starter/mods/.0/`;
+2. backs up no-mod config to:
    ```text
-   ~/Games/ei-starter/mods/Universal-Mod/config.reg.before-ai-probe
+   ~/Games/ei-starter/mods/.0/config.reg.before-ai-probe
    ```
-3. decodes Universal Mod's binary `config.reg`;
+3. decodes `.0/config.reg`;
 4. adds/updates:
    ```ini
    [DEV]
@@ -85,14 +92,24 @@ This:
    ```
 5. encodes the config back to `config.reg`.
 
+## Attach to Universal Mod
+
+Supported but not the current default:
+
+```bash
+./scripts/attach-ai-probe-to-universal-mod.sh
+```
+
+Use this only when we intentionally want to test the same plugin under Universal Mod.
+
 ## Test
 
 1. Run EIStarter.
-2. Start Universal Mod.
+2. Start **bez modów**.
 3. Check:
 
 ```text
-~/Games/ei-starter/mods/Universal-Mod/ai_probe.log
+~/Games/ei-starter/mods/.0/ai_probe.log
 ```
 
 Success means the Rust plugin loaded and addon called both entrypoints.
