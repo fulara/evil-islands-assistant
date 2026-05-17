@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 
 [workspace]
-members = ["crates/ai-probe-plugin"]
+members = ["crates/ai-probe-plugin", "crates/ai-probe-gui", "crates/mouse-blocker"]
 
 [profile.release]
 lto = true

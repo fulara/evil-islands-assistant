@@ -183,11 +183,10 @@ WINEPREFIX=/home/aleksander/Games/evil-islands wine reg copy 'HKCU\Software\Niva
 WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\Software\Gipat.Ru\EI_Starter' /v path /d 'X:\Games\ei-starter\' /f
 ```
 
-Verified key values after sync, then adjusted CD path to avoid the GOG no-CD prompt:
+Verified key values after sync:
 
 ```text
 HKCU\Software\Gipat.Ru\EI_Starter\path=X:\Games\ei-starter\
-CD-ROM PATH=C:\GOG Games\Evil Islands\
 RESOURCES PATH=C:\GOG Games\Evil Islands\res\
 SUPPORT PATH=C:\GOG Games\Evil Islands\unins000.exe
 WORK PATH=C:\GOG Games\Evil Islands\
@@ -198,26 +197,6 @@ VideoColorDepthInBits=0x20
 VideoResolution=1024x768
 ```
 
-CD path adjustment command:
-
-```text
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\Software\Gipat.Ru\EI_Starter\EvilIslands\Path Settings' /v 'CD-ROM PATH' /d 'C:\GOG Games\Evil Islands\' /f
-```
-
-
-Another observed setup-specific fix:
-
-If the game launched by EIStarter asks for `CD 2`, the problem is not necessarily `CD-ROM PATH=.\\` itself. The more likely cause is that EIStarter's patched registry branch `HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands` is missing `Game Specific Settings`, so after the `NivalRegistry` patch the game no longer sees the fake/no-CD disc labels from the original GOG registry branch.
-
-Known-good fix applied:
-
-```text
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands\\Game Specific Settings' /f
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands\\Game Specific Settings' /v 'Autosave' /t REG_DWORD /d 1 /f
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands\\Game Specific Settings' /v 'CD1 Label' /d 'EICD1' /f
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands\\Game Specific Settings' /v 'CD2 Label' /d 'EICD1' /f
-WINEPREFIX=/home/aleksander/Games/evil-islands wine reg add 'HKCU\\Software\\Gipat.Ru\\EI_Starter\\EvilIslands\\Game Specific Settings' /v 'CD3 Label' /d 'EICD1' /f
-```
 
 Observed compatibility issue with Universal Mod on the current Polish-localized install:
 

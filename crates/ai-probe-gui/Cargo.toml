@@ -1,0 +1,12 @@
+[package]
+name = "ai-probe-gui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.33", default-features = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rdev = "0.5"
+
