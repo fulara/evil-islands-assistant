@@ -5,7 +5,7 @@ use eframe::egui;
 
 use crate::hotkeys::HotkeyEvent;
 use crate::network::{NetworkEvent, NetworkState, UiCommand};
-
+use crate::protocol::KeyName;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetPortrait {
     First,
@@ -54,15 +54,43 @@ impl AssistantAction {
 
     fn hotkey_label(self) -> &'static str {
         match self {
-            Self::CastFirstSpell => "L+P",
-            Self::CastSecondSpell => "L+O",
-            Self::Follow => "L+J",
+            Self::CastFirstSpell => "Ctrl+Alt+P",
+            Self::CastSecondSpell => "Ctrl+Alt+O",
+            Self::Follow => "Ctrl+Alt+J",
         }
     }
 
     fn button_label(self) -> String {
         format!("{} ({})", self.label(), self.hotkey_label())
     }
+}
+
+fn action_for_key_snapshot(
+    trigger: KeyName,
+    keys: &[KeyName],
+    repeat: bool,
+) -> Option<AssistantAction> {
+    if repeat || !keys.contains(&KeyName::Ctrl) || !keys.contains(&KeyName::Alt) {
+        return None;
+    }
+
+    match trigger {
+        KeyName::P => Some(AssistantAction::CastFirstSpell),
+        KeyName::O => Some(AssistantAction::CastSecondSpell),
+        KeyName::J => Some(AssistantAction::Follow),
+        KeyName::Ctrl | KeyName::Alt => None,
+    }
+}
+
+fn format_key_chord(keys: &[KeyName]) -> String {
+    let mut chord = String::new();
+    for key in keys {
+        if !chord.is_empty() {
+            chord.push('+');
+        }
+        chord.push_str(key.label());
+    }
+    chord
 }
 
 pub struct ProbeGuiApp {
@@ -169,6 +197,14 @@ impl ProbeGuiApp {
                 NetworkEvent::ClientLine { client_id, line } => {
                     self.push_log(Some(client_id), "in", line);
                 }
+                NetworkEvent::ClientKeySnapshot {
+                    client_id,
+                    trigger,
+                    keys,
+                    repeat,
+                } => {
+                    self.handle_client_key_snapshot(client_id, trigger, keys, repeat);
+                }
                 NetworkEvent::CommandSent { client_id, line } => {
                     self.push_log(Some(client_id), "out", line);
                 }
@@ -209,6 +245,29 @@ impl ProbeGuiApp {
         }
     }
 
+    fn handle_client_key_snapshot(
+        &mut self,
+        client_id: u64,
+        trigger: KeyName,
+        keys: Vec<KeyName>,
+        repeat: bool,
+    ) {
+        let Some(action) = action_for_key_snapshot(trigger, &keys, repeat) else {
+            return;
+        };
+
+        self.push_log(
+            Some(client_id),
+            "hotkey",
+            format!(
+                "key_snapshot {} -> {}",
+                format_key_chord(&keys),
+                action.label()
+            ),
+        );
+        self.send_assistant_action(action);
+    }
+
     fn activate_assistant(&mut self, client_id: u64) {
         if !self.client_is_connected(client_id) {
             self.push_log(
@@ -228,14 +287,14 @@ impl ProbeGuiApp {
             );
         }
 
-        if let Some(previous_client_id) = self.active_assistant_client_id.replace(client_id) {
-            if previous_client_id != client_id {
-                self.push_log(
-                    Some(previous_client_id),
-                    "role",
-                    "assistant disabled because another client was activated".to_owned(),
-                );
-            }
+        if let Some(previous_client_id) = self.active_assistant_client_id.replace(client_id)
+            && previous_client_id != client_id
+        {
+            self.push_log(
+                Some(previous_client_id),
+                "role",
+                "assistant disabled because another client was activated".to_owned(),
+            );
         }
         self.push_log(Some(client_id), "role", "assistant activated".to_owned());
     }
@@ -265,14 +324,14 @@ impl ProbeGuiApp {
             );
         }
 
-        if let Some(previous_client_id) = self.active_player_client_id.replace(client_id) {
-            if previous_client_id != client_id {
-                self.push_log(
-                    Some(previous_client_id),
-                    "role",
-                    "player disabled because another client was activated".to_owned(),
-                );
-            }
+        if let Some(previous_client_id) = self.active_player_client_id.replace(client_id)
+            && previous_client_id != client_id
+        {
+            self.push_log(
+                Some(previous_client_id),
+                "role",
+                "player disabled because another client was activated".to_owned(),
+            );
         }
         self.push_log(Some(client_id), "role", "player activated".to_owned());
     }
@@ -608,13 +667,44 @@ mod tests {
     fn action_button_labels_include_hotkeys() {
         assert_eq!(
             AssistantAction::CastFirstSpell.button_label(),
-            "Cast first spell (L+P)"
+            "Cast first spell (Ctrl+Alt+P)"
         );
         assert_eq!(
             AssistantAction::CastSecondSpell.button_label(),
-            "Cast second spell (L+O)"
+            "Cast second spell (Ctrl+Alt+O)"
         );
-        assert_eq!(AssistantAction::Follow.button_label(), "Follow (L+J)");
+        assert_eq!(
+            AssistantAction::Follow.button_label(),
+            "Follow (Ctrl+Alt+J)"
+        );
+    }
+
+    #[test]
+    fn key_snapshot_action_mapping_requires_ctrl_alt_and_non_repeat() {
+        assert_eq!(
+            action_for_key_snapshot(
+                KeyName::O,
+                &[KeyName::Ctrl, KeyName::Alt, KeyName::O],
+                false
+            ),
+            Some(AssistantAction::CastSecondSpell)
+        );
+        assert_eq!(
+            action_for_key_snapshot(KeyName::O, &[KeyName::Ctrl, KeyName::Alt, KeyName::O], true),
+            None
+        );
+        assert_eq!(
+            action_for_key_snapshot(KeyName::O, &[KeyName::Ctrl, KeyName::O], false),
+            None
+        );
+        assert_eq!(
+            action_for_key_snapshot(
+                KeyName::Alt,
+                &[KeyName::Ctrl, KeyName::Alt, KeyName::O],
+                false
+            ),
+            None
+        );
     }
 
     #[test]
@@ -636,6 +726,37 @@ mod tests {
                 assert_eq!(text, "cast_second_spell_on_player");
             }
         }
+    }
+
+    #[test]
+    fn client_key_snapshot_routes_existing_assistant_action() {
+        let (mut app, ui_command_rx) = test_app();
+        insert_connected_client(&mut app, 1);
+        insert_connected_client(&mut app, 2);
+        app.activate_assistant(1);
+        app.activate_player(2);
+
+        app.handle_client_key_snapshot(
+            2,
+            KeyName::O,
+            vec![KeyName::Ctrl, KeyName::Alt, KeyName::O],
+            false,
+        );
+
+        match ui_command_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("assistant action command")
+        {
+            UiCommand::SendString { client_id, text } => {
+                assert_eq!(client_id, 1);
+                assert_eq!(text, "cast_second_spell_on_player");
+            }
+        }
+        assert!(app.log_entries.iter().any(|entry| {
+            entry.client_id == Some(2)
+                && entry.direction == "hotkey"
+                && entry.text == "key_snapshot CTRL+ALT+O -> Cast second spell"
+        }));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::protocol::SendStringCommand;
+use crate::protocol::{KeyName, SendStringCommand, parse_client_key_snapshot_line};
 
 pub const SERVER_ADDR: &str = "0.0.0.0:8400";
 
@@ -36,6 +36,12 @@ pub enum NetworkEvent {
     ClientLine {
         client_id: u64,
         line: String,
+    },
+    ClientKeySnapshot {
+        client_id: u64,
+        trigger: KeyName,
+        keys: Vec<KeyName>,
+        repeat: bool,
     },
     CommandSent {
         client_id: u64,
@@ -367,11 +373,24 @@ fn run_reader(
     for line in reader.lines() {
         match line {
             Ok(line) => {
+                let key_snapshot = parse_client_key_snapshot_line(&line);
                 send_event(
                     &egui_ctx,
                     &event_tx,
                     NetworkEvent::ClientLine { client_id, line },
                 );
+                if let Some(snapshot) = key_snapshot {
+                    send_event(
+                        &egui_ctx,
+                        &event_tx,
+                        NetworkEvent::ClientKeySnapshot {
+                            client_id,
+                            trigger: snapshot.trigger,
+                            keys: snapshot.keys,
+                            repeat: snapshot.repeat,
+                        },
+                    );
+                }
             }
             Err(error) => {
                 emit_disconnect(
@@ -486,6 +505,63 @@ mod tests {
                 assert_eq!(line, r#"{"type":"send_string","text":"bridge"}"#);
             }
             other => panic!("expected CommandSent, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_emits_typed_key_snapshot_after_raw_line() {
+        let (event_tx, event_rx) = mpsc::channel();
+        let (_ui_command_tx, ui_command_rx) = mpsc::channel();
+        let state = spawn_server_at(
+            "127.0.0.1:0",
+            egui::Context::default(),
+            event_tx,
+            ui_command_rx,
+        );
+
+        match recv_event(&event_rx) {
+            NetworkEvent::ServerStarted { .. } => {}
+            other => panic!("expected ServerStarted, got {other:?}"),
+        }
+
+        let mut client_stream = TcpStream::connect(state.listen_addr).expect("connect test client");
+        client_stream
+            .write_all(
+                b"{\"type\":\"key_snapshot\",\"trigger\":\"O\",\"trigger_vk\":79,\"keys\":[\"CTRL\",\"ALT\",\"O\"],\"repeat\":false}\n",
+            )
+            .expect("write key snapshot");
+        client_stream.flush().expect("flush key snapshot");
+
+        let client_id = match recv_event(&event_rx) {
+            NetworkEvent::ClientConnected { client_id, .. } => client_id,
+            other => panic!("expected ClientConnected, got {other:?}"),
+        };
+        match recv_event(&event_rx) {
+            NetworkEvent::ClientLine {
+                client_id: seen_client_id,
+                line,
+            } => {
+                assert_eq!(seen_client_id, client_id);
+                assert_eq!(
+                    line,
+                    r#"{"type":"key_snapshot","trigger":"O","trigger_vk":79,"keys":["CTRL","ALT","O"],"repeat":false}"#
+                );
+            }
+            other => panic!("expected ClientLine, got {other:?}"),
+        }
+        match recv_event(&event_rx) {
+            NetworkEvent::ClientKeySnapshot {
+                client_id: seen_client_id,
+                trigger,
+                keys,
+                repeat,
+            } => {
+                assert_eq!(seen_client_id, client_id);
+                assert_eq!(trigger, KeyName::O);
+                assert_eq!(keys, vec![KeyName::Ctrl, KeyName::Alt, KeyName::O]);
+                assert!(!repeat);
+            }
+            other => panic!("expected ClientKeySnapshot, got {other:?}"),
         }
     }
 }

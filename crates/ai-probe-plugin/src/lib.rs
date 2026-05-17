@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::collections::VecDeque;
 #[cfg(windows)]
@@ -12,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::thread;
-#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,30 @@ const INPUT_HOLD_MS: u64 = 25;
 const MOUSE_MOVE_SETTLE_MS: u64 = 25;
 #[cfg(windows)]
 const WH_GETMESSAGE: c_int = 3;
+#[cfg(windows)]
+const WH_KEYBOARD_LL: c_int = 13;
+#[cfg(windows)]
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+#[cfg(windows)]
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+#[cfg(windows)]
+const WM_KEYDOWN: Wparam = 0x0100;
+#[cfg(windows)]
+const WM_KEYUP: Wparam = 0x0101;
+#[cfg(windows)]
+const WM_SYSKEYDOWN: Wparam = 0x0104;
+#[cfg(windows)]
+const WM_SYSKEYUP: Wparam = 0x0105;
+const VK_CONTROL: u32 = 0x11;
+const VK_MENU: u32 = 0x12;
+const VK_J: u32 = 0x4A;
+const VK_O: u32 = 0x4F;
+const VK_P: u32 = 0x50;
+const VK_LCONTROL: u32 = 0xA2;
+const VK_RCONTROL: u32 = 0xA3;
+const VK_LMENU: u32 = 0xA4;
+const VK_RMENU: u32 = 0xA5;
+const HOTKEY_STALE_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(windows)]
 const MAIN_WINDOW_HANDLE_ADDRESS: usize = 0x0079_BC28;
 #[cfg(windows)]
@@ -132,11 +156,22 @@ struct WinRect {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct KbdLlHookStruct {
+    vk_code: u32,
+    scan_code: u32,
+    flags: u32,
+    time: u32,
+    extra_info: usize,
+}
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
     fn GetLastError() -> u32;
     fn GetLocalTime(system_time: *mut WinSystemTime);
+    fn GetModuleHandleExA(flags: u32, module_name: *const c_char, module: *mut *mut c_void) -> i32;
 }
 
 #[cfg(windows)]
@@ -158,6 +193,7 @@ unsafe extern "system" {
         thread_id: u32,
     ) -> Hhook;
     fn CallNextHookEx(hook: Hhook, code: c_int, wparam: Wparam, lparam: Lparam) -> Lresult;
+    fn GetMessageA(message: *mut WinMsg, window: Hwnd, min_filter: u32, max_filter: u32) -> i32;
 }
 
 #[cfg(windows)]
@@ -270,6 +306,9 @@ struct BridgeState {
     window_handle: AtomicUsize,
     get_message_hook: AtomicUsize,
     get_message_hook_installed: AtomicBool,
+    keyboard_hook: AtomicUsize,
+    keyboard_hook_thread_started: AtomicBool,
+    hotkey_state: Mutex<HotkeyState>,
     pending_console_jobs: Mutex<VecDeque<ConsoleJob>>,
     pending_gui_events: Mutex<VecDeque<String>>,
 }
@@ -283,6 +322,9 @@ impl BridgeState {
             window_handle: AtomicUsize::new(0),
             get_message_hook: AtomicUsize::new(0),
             get_message_hook_installed: AtomicBool::new(false),
+            keyboard_hook: AtomicUsize::new(0),
+            keyboard_hook_thread_started: AtomicBool::new(false),
+            hotkey_state: Mutex::new(HotkeyState::default()),
             pending_console_jobs: Mutex::new(VecDeque::new()),
             pending_gui_events: Mutex::new(VecDeque::new()),
         }
@@ -306,6 +348,101 @@ impl ConsoleJob {
             line,
             read_state_after,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum KeyName {
+    Ctrl,
+    Alt,
+    P,
+    O,
+    J,
+}
+
+impl KeyName {
+    fn from_virtual_key(virtual_key: u32) -> Option<Self> {
+        match virtual_key {
+            VK_CONTROL | VK_LCONTROL | VK_RCONTROL => Some(Self::Ctrl),
+            VK_MENU | VK_LMENU | VK_RMENU => Some(Self::Alt),
+            VK_P => Some(Self::P),
+            VK_O => Some(Self::O),
+            VK_J => Some(Self::J),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PressedKey {
+    name: KeyName,
+    pressed_at: Instant,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct KeySnapshot {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    trigger: KeyName,
+    trigger_vk: u32,
+    keys: Vec<KeyName>,
+    repeat: bool,
+}
+
+impl KeySnapshot {
+    fn new(trigger: KeyName, trigger_vk: u32, keys: Vec<KeyName>, repeat: bool) -> Self {
+        Self {
+            kind: "key_snapshot",
+            trigger,
+            trigger_vk,
+            keys,
+            repeat,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct HotkeyState {
+    pressed: BTreeMap<KeyName, PressedKey>,
+    source_keys: BTreeMap<u32, KeyName>,
+}
+
+impl HotkeyState {
+    fn handle_key_down(&mut self, virtual_key: u32, now: Instant) -> Option<KeySnapshot> {
+        let name = KeyName::from_virtual_key(virtual_key)?;
+        self.purge_stale(now);
+        let repeat = self.pressed.contains_key(&name);
+        self.source_keys.entry(virtual_key).or_insert(name);
+        if !repeat {
+            self.pressed.insert(
+                name,
+                PressedKey {
+                    name,
+                    pressed_at: now,
+                },
+            );
+        }
+        let keys = self.pressed.values().map(|key| key.name).collect();
+        Some(KeySnapshot::new(name, virtual_key, keys, repeat))
+    }
+
+    fn handle_key_up(&mut self, virtual_key: u32) {
+        if let Some(name) = self.source_keys.remove(&virtual_key)
+            && !self
+                .source_keys
+                .values()
+                .any(|&held_name| held_name == name)
+        {
+            self.pressed.remove(&name);
+        }
+    }
+
+    fn purge_stale(&mut self, now: Instant) {
+        self.pressed
+            .retain(|_, key| now.duration_since(key.pressed_at) <= HOTKEY_STALE_TIMEOUT);
+        self.source_keys
+            .retain(|_, name| self.pressed.contains_key(name));
     }
 }
 
@@ -616,6 +753,42 @@ fn enqueue_gui_log_event(state: &BridgeState, text: &str) {
             append_probe_log_state(state, &format!("serialize GUI log event failed: {error}"))
         }
     }
+}
+
+#[cfg(windows)]
+fn enqueue_gui_key_snapshot(state: &BridgeState, snapshot: KeySnapshot) {
+    match serde_json::to_string(&snapshot) {
+        Ok(line) => {
+            append_probe_log_state(state, &format!("queued GUI key snapshot {line}"));
+            enqueue_gui_event_line(state, line);
+        }
+        Err(error) => {
+            append_probe_log_state(state, &format!("serialize key snapshot failed: {error}"))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn handle_keyboard_key_down(state: &BridgeState, virtual_key: u32) {
+    let snapshot = {
+        let Ok(mut hotkeys) = state.hotkey_state.lock() else {
+            append_probe_log_state(state, "hotkey_state lock poisoned on key down");
+            return;
+        };
+        hotkeys.handle_key_down(virtual_key, Instant::now())
+    };
+    if let Some(snapshot) = snapshot {
+        enqueue_gui_key_snapshot(state, snapshot);
+    }
+}
+
+#[cfg(windows)]
+fn handle_keyboard_key_up(state: &BridgeState, virtual_key: u32) {
+    let Ok(mut hotkeys) = state.hotkey_state.lock() else {
+        append_probe_log_state(state, "hotkey_state lock poisoned on key up");
+        return;
+    };
+    hotkeys.handle_key_up(virtual_key);
 }
 
 #[cfg(windows)]
@@ -1339,6 +1512,26 @@ unsafe extern "system" fn bridge_get_message_hook(
 }
 
 #[cfg(windows)]
+unsafe extern "system" fn bridge_keyboard_hook(
+    code: c_int,
+    wparam: Wparam,
+    lparam: Lparam,
+) -> Lresult {
+    if code >= 0 && lparam != 0 {
+        let event = unsafe { &*(lparam as *const KbdLlHookStruct) };
+        if let Some(state) = BRIDGE_STATE.get() {
+            match wparam {
+                WM_KEYDOWN | WM_SYSKEYDOWN => handle_keyboard_key_down(state, event.vk_code),
+                WM_KEYUP | WM_SYSKEYUP => handle_keyboard_key_up(state, event.vk_code),
+                _ => {}
+            }
+        }
+    }
+
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+#[cfg(windows)]
 fn open_connection(state: &BridgeState) -> Result<Connection, String> {
     let server_addr = state.config.server_addr.as_str();
     let stream = TcpStream::connect(server_addr)
@@ -1523,8 +1716,107 @@ fn bridge_worker_loop(state: &'static BridgeState) {
 }
 
 #[cfg(windows)]
+fn keyboard_hook_module_handle() -> Result<*mut c_void, String> {
+    let mut module = std::ptr::null_mut();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    let result = unsafe {
+        GetModuleHandleExA(
+            flags,
+            bridge_keyboard_hook as *const () as *const c_char,
+            &mut module,
+        )
+    };
+    if result == 0 || module.is_null() {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "GetModuleHandleExA(bridge_keyboard_hook) failed with error {error}"
+        ));
+    }
+    Ok(module)
+}
+
+#[cfg(windows)]
+fn keyboard_hook_loop(state: &'static BridgeState) {
+    let module = match keyboard_hook_module_handle() {
+        Ok(module) => module,
+        Err(error) => {
+            append_probe_log_state(state, &error);
+            state
+                .keyboard_hook_thread_started
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    let hook = unsafe { SetWindowsHookExA(WH_KEYBOARD_LL, bridge_keyboard_hook, module, 0) };
+    if hook.is_null() {
+        let error = unsafe { GetLastError() };
+        append_probe_log_state(
+            state,
+            &format!("SetWindowsHookExA(WH_KEYBOARD_LL) failed with error {error}"),
+        );
+        state
+            .keyboard_hook_thread_started
+            .store(false, Ordering::SeqCst);
+        return;
+    }
+
+    state.keyboard_hook.store(hook as usize, Ordering::SeqCst);
+    append_probe_log_state(
+        state,
+        &format!("keyboard low-level hook installed hook={hook:p}"),
+    );
+
+    let mut message = unsafe { std::mem::zeroed::<WinMsg>() };
+    loop {
+        let result = unsafe { GetMessageA(&mut message, std::ptr::null_mut(), 0, 0) };
+        if result > 0 {
+            continue;
+        }
+        if result == 0 {
+            append_probe_log_state(state, "keyboard hook message loop ended");
+        } else {
+            let error = unsafe { GetLastError() };
+            append_probe_log_state(
+                state,
+                &format!("keyboard hook GetMessageA failed error={error}"),
+            );
+        }
+        state.keyboard_hook.store(0, Ordering::SeqCst);
+        state
+            .keyboard_hook_thread_started
+            .store(false, Ordering::SeqCst);
+        break;
+    }
+}
+
+#[cfg(windows)]
+fn start_keyboard_hook_thread(state: &'static BridgeState) {
+    if state
+        .keyboard_hook_thread_started
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+
+    if let Err(error) = thread::Builder::new()
+        .name("ai-probe-keyboard-hook".to_owned())
+        .spawn(move || keyboard_hook_loop(state))
+    {
+        state
+            .keyboard_hook_thread_started
+            .store(false, Ordering::SeqCst);
+        append_probe_log_state(
+            state,
+            &format!("spawn keyboard hook thread failed: {error}"),
+        );
+    }
+}
+
+#[cfg(windows)]
 fn start_bridge_worker(mod_dir: PathBuf, config: BridgeConfig) {
     let state = init_bridge_state(mod_dir, config);
+    start_keyboard_hook_thread(state);
     if BRIDGE_WORKER_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -1587,6 +1879,122 @@ mod tests {
     fn bridge_config_requires_ip_and_port_together() {
         let error = parse_bridge_config("ip=192.168.122.1").expect_err("missing port should fail");
         assert!(error.contains("port is required"), "{error}");
+    }
+
+    #[test]
+    fn hotkey_state_normalizes_relevant_keys() {
+        assert_eq!(KeyName::from_virtual_key(VK_CONTROL), Some(KeyName::Ctrl));
+        assert_eq!(KeyName::from_virtual_key(VK_LCONTROL), Some(KeyName::Ctrl));
+        assert_eq!(KeyName::from_virtual_key(VK_RCONTROL), Some(KeyName::Ctrl));
+        assert_eq!(KeyName::from_virtual_key(VK_MENU), Some(KeyName::Alt));
+        assert_eq!(KeyName::from_virtual_key(VK_LMENU), Some(KeyName::Alt));
+        assert_eq!(KeyName::from_virtual_key(VK_RMENU), Some(KeyName::Alt));
+        assert_eq!(KeyName::from_virtual_key(VK_P), Some(KeyName::P));
+        assert_eq!(KeyName::from_virtual_key(VK_O), Some(KeyName::O));
+        assert_eq!(KeyName::from_virtual_key(VK_J), Some(KeyName::J));
+        assert_eq!(KeyName::from_virtual_key(b'L' as u32), None);
+    }
+
+    #[test]
+    fn hotkey_state_emits_key_snapshot_on_key_down() {
+        let mut state = HotkeyState::default();
+        let now = Instant::now();
+        state
+            .handle_key_down(VK_CONTROL, now)
+            .expect("ctrl snapshot");
+        state
+            .handle_key_down(VK_MENU, now + Duration::from_millis(10))
+            .expect("alt snapshot");
+
+        let snapshot = state
+            .handle_key_down(VK_O, now + Duration::from_millis(20))
+            .expect("o snapshot");
+
+        assert_eq!(snapshot.trigger, KeyName::O);
+        assert_eq!(snapshot.trigger_vk, VK_O);
+        assert_eq!(snapshot.keys, vec![KeyName::Ctrl, KeyName::Alt, KeyName::O]);
+        assert!(!snapshot.repeat);
+        assert_eq!(
+            serde_json::to_string(&snapshot).expect("serialize snapshot"),
+            r#"{"type":"key_snapshot","trigger":"O","trigger_vk":79,"keys":["CTRL","ALT","O"],"repeat":false}"#
+        );
+    }
+
+    #[test]
+    fn hotkey_state_reports_repeats_without_refreshing_press_time() {
+        let mut state = HotkeyState::default();
+        let now = Instant::now();
+        state.handle_key_down(VK_O, now).expect("first o snapshot");
+
+        let snapshot = state
+            .handle_key_down(VK_O, now + Duration::from_millis(10))
+            .expect("repeat o snapshot");
+
+        assert!(snapshot.repeat);
+        assert_eq!(snapshot.keys, vec![KeyName::O]);
+        assert_eq!(
+            state.pressed.get(&KeyName::O).map(|key| key.pressed_at),
+            Some(now)
+        );
+    }
+
+    #[test]
+    fn hotkey_state_removes_key_on_key_up_without_snapshot() {
+        let mut state = HotkeyState::default();
+        let now = Instant::now();
+        state
+            .handle_key_down(VK_CONTROL, now)
+            .expect("ctrl snapshot");
+        state.handle_key_up(VK_CONTROL);
+
+        let snapshot = state
+            .handle_key_down(VK_O, now + Duration::from_millis(10))
+            .expect("o snapshot");
+
+        assert_eq!(snapshot.keys, vec![KeyName::O]);
+    }
+
+    #[test]
+    fn hotkey_state_keeps_normalized_modifier_until_all_sources_release() {
+        let mut state = HotkeyState::default();
+        let now = Instant::now();
+        state
+            .handle_key_down(VK_LCONTROL, now)
+            .expect("left ctrl snapshot");
+        let repeat = state
+            .handle_key_down(VK_RCONTROL, now + Duration::from_millis(1))
+            .expect("right ctrl snapshot");
+        assert!(repeat.repeat);
+
+        state.handle_key_up(VK_LCONTROL);
+        let snapshot = state
+            .handle_key_down(VK_O, now + Duration::from_millis(2))
+            .expect("o snapshot");
+        assert_eq!(snapshot.keys, vec![KeyName::Ctrl, KeyName::O]);
+
+        state.handle_key_up(VK_RCONTROL);
+        let snapshot = state
+            .handle_key_down(VK_J, now + Duration::from_millis(3))
+            .expect("j snapshot");
+        assert_eq!(snapshot.keys, vec![KeyName::O, KeyName::J]);
+    }
+
+    #[test]
+    fn hotkey_state_purges_stale_keys_lazily_on_next_key_down() {
+        let mut state = HotkeyState::default();
+        let now = Instant::now();
+        state
+            .handle_key_down(VK_CONTROL, now)
+            .expect("ctrl snapshot");
+        state.handle_key_down(VK_MENU, now).expect("alt snapshot");
+
+        let snapshot = state
+            .handle_key_down(VK_J, now + HOTKEY_STALE_TIMEOUT + Duration::from_millis(1))
+            .expect("j snapshot");
+
+        assert_eq!(snapshot.keys, vec![KeyName::J]);
+        assert_eq!(state.pressed.len(), 1);
+        assert!(state.source_keys.values().all(|&name| name == KeyName::J));
     }
 
     #[test]

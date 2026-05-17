@@ -25,9 +25,12 @@ Current behavior is now proven end-to-end:
 - `bridge.log` is initialized by the plugin, then records received GUI messages, queued console jobs, worker-thread key/mouse input, named action sequences, window-thread message delivery, console execution attempts, posted mouse messages, and state-read dumps;
 - the GUI can mark one connected session as `assistant` and one connected session as `player`;
 - activating either role disables the previous holder of that role, and a single session cannot be both `assistant` and `player`;
-- GUI action buttons and global hotkeys send named `send_string` actions to the active assistant session; player-target actions require both an active assistant and an active player;
-- the global hotkeys are literal key chords: `L+P` selects spell hotkey `1` then casts on the selected player portrait, `L+O` selects spell hotkey `2` then casts on the selected player portrait, and `L+J` follows the selected player portrait;
-- global keyboard capture uses `rdev`, which works through X11 on Linux and logs a listener startup failure in the GUI on unsupported native Wayland sessions;
+- GUI action buttons and VM/plugin hotkeys send named `send_string` actions to the active assistant session; player-target actions require both an active assistant and an active player;
+- the primary hotkeys are captured inside the Windows/Wine/VM environment by the plugin while the game/VM has focus: `Ctrl+Alt+P` selects spell hotkey `1` then casts on the selected player portrait, `Ctrl+Alt+O` selects spell hotkey `2` then casts on the selected player portrait, and `Ctrl+Alt+J` follows the selected player portrait;
+- the plugin owns hotkey key-down state and sends `key_snapshot` JSON lines on relevant key-down events, for example `{"type":"key_snapshot","trigger":"O","trigger_vk":79,"keys":["CTRL","ALT","O"],"repeat":false}`;
+- key-up events are not streamed; if the VM misses a key-up, the plugin lazily expires held hotkey keys older than 3 seconds when the next relevant key-down arrives;
+- host-side global keyboard capture via `rdev` remains best-effort only; it works through X11 on Linux and logs a listener startup failure in the GUI on unsupported native Wayland sessions, so it is not the primary Fedora/GNOME Wayland hotkey path;
+- the DLL installs a process-global low-level `WH_KEYBOARD_LL` hook on a dedicated plugin thread for VM hotkey snapshots;
 - the DLL installs a thread-local `WH_GETMESSAGE` hook on the game window thread once, then keeps it installed for the lifetime of the process;
 - GUI `send_string` either runs key/mouse input directly on the bridge worker thread, or queues console work and posts a private `WM_APP + 0x124` execute message to the main game window queue;
 - the `WM_APP + 0x124` `WH_GETMESSAGE_REMOVE` path drains queued console jobs on the game window thread;
@@ -196,15 +199,16 @@ Plugin=ai_probe_plugin.dll
    mouse_click_input 320 240
    ```
 12. Verify `bridge.log` records either `posted mouse_click messages ...` or `sent mouse_click input ...`.
-13. Click the GUI action buttons or press `L+P`, `L+O`, and `L+J`.
-14. Verify `bridge.log` records `cast_first_spell_on_player`, `cast_first_spell_on_player_2`, `cast_second_spell_on_player`, `cast_second_spell_on_player_2`, `follow_player`, or `follow_player_2` and the queued key/follow/portrait sequence.
-15. Disable the assistant and press a hotkey; verify the GUI log reports that no active assistant is selected.
-16. Send a state-read request from the GUI:
+13. Click the GUI action buttons or focus the game/VM window and press `Ctrl+Alt+P`, `Ctrl+Alt+O`, and `Ctrl+Alt+J`.
+14. Verify the GUI log records incoming `key_snapshot` lines and maps `CTRL+ALT+P`, `CTRL+ALT+O`, or `CTRL+ALT+J` to the corresponding action; verify `bridge.log` records `cast_first_spell_on_player`, `cast_first_spell_on_player_2`, `cast_second_spell_on_player`, `cast_second_spell_on_player_2`, `follow_player`, or `follow_player_2` and the queued key/follow/portrait sequence.
+15. Verify key-up events do not appear as network lines; after releasing a hotkey or changing focus, wait more than 3 seconds and press another relevant key to confirm stale plugin key state is purged before the next snapshot.
+16. Disable the assistant and press a hotkey; verify the GUI log reports that no active assistant is selected.
+17. Send a state-read request from the GUI:
    ```text
    read_state
    ```
-17. Verify `bridge.log` and the GUI log show a `state_dump ...` line read back from `ai_probe_state.txt`.
-18. Confirm the game window remains responsive.
+18. Verify `bridge.log` and the GUI log show a `state_dump ...` line read back from `ai_probe_state.txt`.
+19. Confirm the game window remains responsive.
 
 ## Observed `read_state` format
 
