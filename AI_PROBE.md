@@ -26,8 +26,8 @@ Current behavior is now proven end-to-end:
 - the GUI can mark one connected session as `assistant` and one connected session as `player`;
 - activating either role disables the previous holder of that role, and a single session cannot be both `assistant` and `player`;
 - GUI action buttons and global hotkeys send named `send_string` actions to the active assistant session; player-target actions require both an active assistant and an active player;
-- the global hotkeys are portal-compatible key chords: `Ctrl+Alt+P` selects spell hotkey `1` then casts on the selected player portrait, `Ctrl+Alt+O` selects spell hotkey `2` then casts on the selected player portrait, and `Ctrl+Alt+J` follows the selected player portrait;
-- global keyboard capture uses `rdev` on X11 and an experimental `xdg-desktop-portal` GlobalShortcuts listener on Wayland; both log listener startup/failure in the GUI;
+- the global hotkeys are literal key chords: `L+P` selects spell hotkey `1` then casts on the selected player portrait, `L+O` selects spell hotkey `2` then casts on the selected player portrait, and `L+J` follows the selected player portrait;
+- global keyboard capture uses `rdev`, which works through X11 on Linux and logs a listener startup failure in the GUI on unsupported native Wayland sessions;
 - the DLL installs a thread-local `WH_GETMESSAGE` hook on the game window thread once, then keeps it installed for the lifetime of the process;
 - GUI `send_string` either runs key/mouse input directly on the bridge worker thread, or queues console work and posts a private `WM_APP + 0x124` execute message to the main game window queue;
 - the `WM_APP + 0x124` `WH_GETMESSAGE_REMOVE` path drains queued console jobs on the game window thread;
@@ -196,7 +196,7 @@ Plugin=ai_probe_plugin.dll
    mouse_click_input 320 240
    ```
 12. Verify `bridge.log` records either `posted mouse_click messages ...` or `sent mouse_click input ...`.
-13. Click the GUI action buttons or press `Ctrl+Alt+P`, `Ctrl+Alt+O`, and `Ctrl+Alt+J`.
+13. Click the GUI action buttons or press `L+P`, `L+O`, and `L+J`.
 14. Verify `bridge.log` records `cast_first_spell_on_player`, `cast_first_spell_on_player_2`, `cast_second_spell_on_player`, `cast_second_spell_on_player_2`, `follow_player`, or `follow_player_2` and the queued key/follow/portrait sequence.
 15. Disable the assistant and press a hotkey; verify the GUI log reports that no active assistant is selected.
 16. Send a state-read request from the GUI:

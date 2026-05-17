@@ -54,9 +54,9 @@ impl AssistantAction {
 
     fn hotkey_label(self) -> &'static str {
         match self {
-            Self::CastFirstSpell => "Ctrl+Alt+P",
-            Self::CastSecondSpell => "Ctrl+Alt+O",
-            Self::Follow => "Ctrl+Alt+J",
+            Self::CastFirstSpell => "L+P",
+            Self::CastSecondSpell => "L+O",
+            Self::Follow => "L+J",
         }
     }
 
@@ -197,9 +197,6 @@ impl ProbeGuiApp {
                 HotkeyEvent::Action(action) => {
                     self.push_log(None, "hotkey", action.label().to_owned());
                     self.send_assistant_action(action);
-                }
-                HotkeyEvent::ListenerStarted(message) => {
-                    self.push_log(None, "sys", message);
                 }
                 HotkeyEvent::ListenerFailed(error) => {
                     self.push_log(
@@ -611,16 +608,13 @@ mod tests {
     fn action_button_labels_include_hotkeys() {
         assert_eq!(
             AssistantAction::CastFirstSpell.button_label(),
-            "Cast first spell (Ctrl+Alt+P)"
+            "Cast first spell (L+P)"
         );
         assert_eq!(
             AssistantAction::CastSecondSpell.button_label(),
-            "Cast second spell (Ctrl+Alt+O)"
+            "Cast second spell (L+O)"
         );
-        assert_eq!(
-            AssistantAction::Follow.button_label(),
-            "Follow (Ctrl+Alt+J)"
-        );
+        assert_eq!(AssistantAction::Follow.button_label(), "Follow (L+J)");
     }
 
     #[test]
