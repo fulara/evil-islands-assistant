@@ -1,0 +1,72 @@
+[screen]
+width = 1024
+height = 768
+layout = "evil-islands-1024x768"
+source = "screens/1024x768.png"
+
+[party_area]
+x = 430
+y = 640
+w = 170
+h = 128
+notes = "Bottom-center party portraits and bars."
+
+[players.player_1.portrait]
+x = 452
+y = 653
+w = 70
+h = 115
+target = "first_portrait"
+notes = "Approximate bottom-center first party portrait."
+
+[players.player_1.hp_bar]
+x = 455
+y = 752
+w = 64
+h = 4
+kind = "hp"
+fill_direction = "left_to_right"
+expected_color = "green"
+min_confidence = 0.75
+notes = "Green HP run uses rows 752,754,755; row 753 is highlight/border and should be tolerated by pixel confidence logic."
+
+[players.player_1.secondary_bar]
+x = 455
+y = 758
+w = 64
+h = 7
+kind = "secondary"
+fill_direction = "left_to_right"
+expected_color = "blue"
+min_confidence = 0.75
+notes = "Blue run uses rows 758,760,761,762,764 with intervening highlight/border rows."
+
+[players.player_2.portrait]
+x = 523
+y = 681
+w = 48
+h = 87
+target = "second_portrait"
+notes = "Approximate bottom-center second party portrait."
+
+[players.player_2.hp_bar]
+x = 527
+y = 752
+w = 43
+h = 4
+kind = "hp"
+fill_direction = "left_to_right"
+expected_color = "green"
+min_confidence = 0.75
+notes = "Green HP run uses rows 752,754,755; row 753 is highlight/border and should be tolerated by pixel confidence logic."
+
+[players.player_2.secondary_bar]
+x = 527
+y = 758
+w = 43
+h = 7
+kind = "secondary"
+fill_direction = "left_to_right"
+expected_color = "blue"
+min_confidence = 0.75
+notes = "Blue run uses rows 758,760,761,762,764 with intervening highlight/border rows."

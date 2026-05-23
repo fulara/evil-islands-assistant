@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::collections::VecDeque;
@@ -77,6 +79,12 @@ const WM_KEYUP: Wparam = 0x0101;
 const WM_SYSKEYDOWN: Wparam = 0x0104;
 #[cfg(windows)]
 const WM_SYSKEYUP: Wparam = 0x0105;
+#[cfg(windows)]
+const DIB_RGB_COLORS: u32 = 0;
+#[cfg(windows)]
+const BI_RGB: u32 = 0;
+#[cfg(windows)]
+const SRCCOPY: u32 = 0x00CC_0020;
 const VK_CONTROL: u32 = 0x11;
 const VK_MENU: u32 = 0x12;
 const VK_J: u32 = 0x4A;
@@ -101,6 +109,33 @@ const FIRST_CHARACTER_PORTRAIT_X: i32 = 932;
 const FIRST_CHARACTER_PORTRAIT_Y: i32 = 1000;
 const SECOND_CHARACTER_PORTRAIT_X: i32 = 992;
 const SECOND_CHARACTER_PORTRAIT_Y: i32 = FIRST_CHARACTER_PORTRAIT_Y;
+#[cfg(windows)]
+const HP_LAYOUT_NAME: &str = "evil-islands-1024x768";
+#[cfg(windows)]
+const HP_LAYOUT_WIDTH: i32 = 1024;
+#[cfg(windows)]
+const HP_LAYOUT_HEIGHT: i32 = 768;
+#[cfg(windows)]
+const HP_TELEMETRY_INTERVAL: Duration = Duration::from_millis(500);
+const HP_MIN_CONFIDENCE: f32 = 0.75;
+#[cfg(windows)]
+const HP_SAMPLE_PLAYER_1: HpBarRegion = HpBarRegion {
+    target: PortraitTarget::First,
+    x: 455,
+    y: 752,
+    width: 64,
+    height: 4,
+};
+#[cfg(windows)]
+const HP_SAMPLE_PLAYER_2: HpBarRegion = HpBarRegion {
+    target: PortraitTarget::Second,
+    x: 527,
+    y: 752,
+    width: 43,
+    height: 4,
+};
+#[cfg(windows)]
+const HP_SAMPLE_REGIONS: [HpBarRegion; 2] = [HP_SAMPLE_PLAYER_1, HP_SAMPLE_PLAYER_2];
 
 #[cfg(windows)]
 type Hwnd = *mut c_void;
@@ -112,6 +147,12 @@ type Lparam = isize;
 type Lresult = isize;
 #[cfg(windows)]
 type Hhook = *mut c_void;
+#[cfg(windows)]
+type Hdc = *mut c_void;
+#[cfg(windows)]
+type Hbitmap = *mut c_void;
+#[cfg(windows)]
+type Hgdiobj = *mut c_void;
 #[cfg(windows)]
 type ConsoleLineExecutor = unsafe extern "thiscall" fn(*const c_char);
 
@@ -166,6 +207,38 @@ struct KbdLlHookStruct {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct WinRgbQuad {
+    blue: u8,
+    green: u8,
+    red: u8,
+    reserved: u8,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinBitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    clr_used: u32,
+    clr_important: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinBitmapInfo {
+    header: WinBitmapInfoHeader,
+    colors: [WinRgbQuad; 1],
+}
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
@@ -180,6 +253,8 @@ unsafe extern "system" {
     fn PostMessageA(window: Hwnd, message: u32, wparam: Wparam, lparam: Lparam) -> i32;
     fn ClientToScreen(window: Hwnd, point: *mut WinPoint) -> i32;
     fn GetClientRect(window: Hwnd, rect: *mut WinRect) -> i32;
+    fn GetDC(window: Hwnd) -> Hdc;
+    fn ReleaseDC(window: Hwnd, dc: Hdc) -> i32;
     fn SetCursorPos(x: c_int, y: c_int) -> i32;
     fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra_info: usize);
     fn keybd_event(virtual_key: u8, scan_code: u8, flags: u32, extra_info: usize);
@@ -194,6 +269,34 @@ unsafe extern "system" {
     ) -> Hhook;
     fn CallNextHookEx(hook: Hhook, code: c_int, wparam: Wparam, lparam: Lparam) -> Lresult;
     fn GetMessageA(message: *mut WinMsg, window: Hwnd, min_filter: u32, max_filter: u32) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateCompatibleDC(dc: Hdc) -> Hdc;
+    fn DeleteDC(dc: Hdc) -> i32;
+    fn CreateDIBSection(
+        dc: Hdc,
+        bitmap_info: *const WinBitmapInfo,
+        usage: u32,
+        bits: *mut *mut c_void,
+        section: *mut c_void,
+        offset: u32,
+    ) -> Hbitmap;
+    fn SelectObject(dc: Hdc, object: Hgdiobj) -> Hgdiobj;
+    fn DeleteObject(object: Hgdiobj) -> i32;
+    fn BitBlt(
+        dest_dc: Hdc,
+        dest_x: c_int,
+        dest_y: c_int,
+        width: c_int,
+        height: c_int,
+        src_dc: Hdc,
+        src_x: c_int,
+        src_y: c_int,
+        raster_op: u32,
+    ) -> i32;
 }
 
 #[cfg(windows)]
@@ -331,6 +434,7 @@ impl BridgeState {
     }
 }
 
+#[derive(Debug)]
 struct ConsoleJob {
     line: CString,
     read_state_after: bool,
@@ -499,6 +603,55 @@ enum PortraitTarget {
     Second,
 }
 
+impl PortraitTarget {
+    #[cfg(windows)]
+    fn command_suffix(self) -> &'static str {
+        match self {
+            Self::First => "player",
+            Self::Second => "player_2",
+        }
+    }
+
+    fn reference_click(self) -> ReferenceClick {
+        match self {
+            Self::First => ReferenceClick::FirstCharacterPortrait,
+            Self::Second => ReferenceClick::SecondCharacterPortrait,
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HpBarRegion {
+    target: PortraitTarget,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RgbPixel {
+    red: u8,
+    green: u8,
+    blue: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HpBarReading {
+    hp_percent: f32,
+    confidence: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HpBarAnalysis {
+    Known(HpBarReading),
+    Unknown {
+        reason: &'static str,
+        confidence: f32,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReferenceClick {
     FollowAction,
@@ -531,10 +684,12 @@ enum ActionStep {
 enum GameAction {
     CastFirstSpellOnPortrait(PortraitTarget),
     CastSecondSpellOnPortrait(PortraitTarget),
+    CastSpellOnPortrait { target: PortraitTarget, hotkey: u8 },
     FollowPortrait(PortraitTarget),
 }
 
 impl GameAction {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn command(self) -> &'static str {
         match self {
             Self::CastFirstSpellOnPortrait(PortraitTarget::First) => "cast_first_spell_on_player",
@@ -545,28 +700,42 @@ impl GameAction {
             Self::CastSecondSpellOnPortrait(PortraitTarget::Second) => {
                 "cast_second_spell_on_player_2"
             }
+            Self::CastSpellOnPortrait {
+                target: PortraitTarget::First,
+                ..
+            } => "cast_spell_on_player",
+            Self::CastSpellOnPortrait {
+                target: PortraitTarget::Second,
+                ..
+            } => "cast_spell_on_player_2",
             Self::FollowPortrait(PortraitTarget::First) => "follow_player",
             Self::FollowPortrait(PortraitTarget::Second) => "follow_player_2",
         }
     }
 
-    fn sequence(self) -> &'static [ActionStep] {
+    fn static_sequence(self) -> Option<&'static [ActionStep]> {
         match self {
             Self::CastFirstSpellOnPortrait(PortraitTarget::First) => {
-                CAST_FIRST_SPELL_ON_FIRST_PORTRAIT_SEQUENCE
+                Some(CAST_FIRST_SPELL_ON_FIRST_PORTRAIT_SEQUENCE)
             }
             Self::CastFirstSpellOnPortrait(PortraitTarget::Second) => {
-                CAST_FIRST_SPELL_ON_SECOND_PORTRAIT_SEQUENCE
+                Some(CAST_FIRST_SPELL_ON_SECOND_PORTRAIT_SEQUENCE)
             }
             Self::CastSecondSpellOnPortrait(PortraitTarget::First) => {
-                CAST_SECOND_SPELL_ON_FIRST_PORTRAIT_SEQUENCE
+                Some(CAST_SECOND_SPELL_ON_FIRST_PORTRAIT_SEQUENCE)
             }
             Self::CastSecondSpellOnPortrait(PortraitTarget::Second) => {
-                CAST_SECOND_SPELL_ON_SECOND_PORTRAIT_SEQUENCE
+                Some(CAST_SECOND_SPELL_ON_SECOND_PORTRAIT_SEQUENCE)
             }
-            Self::FollowPortrait(PortraitTarget::First) => FOLLOW_FIRST_PORTRAIT_SEQUENCE,
-            Self::FollowPortrait(PortraitTarget::Second) => FOLLOW_SECOND_PORTRAIT_SEQUENCE,
+            Self::CastSpellOnPortrait { .. } => None,
+            Self::FollowPortrait(PortraitTarget::First) => Some(FOLLOW_FIRST_PORTRAIT_SEQUENCE),
+            Self::FollowPortrait(PortraitTarget::Second) => Some(FOLLOW_SECOND_PORTRAIT_SEQUENCE),
         }
+    }
+
+    fn sequence(self) -> &'static [ActionStep] {
+        self.static_sequence()
+            .expect("generic spell actions build their sequence at execution time")
     }
 }
 
@@ -602,6 +771,15 @@ const FOLLOW_SECOND_PORTRAIT_SEQUENCE: &[ActionStep] = &[
     ActionStep::Click(ReferenceClick::SecondCharacterPortrait),
 ];
 
+fn spell_action_sequence(target: PortraitTarget, hotkey: u8) -> [ActionStep; 3] {
+    [
+        ActionStep::KeyPress(KeyPressJob::new(hotkey)),
+        ActionStep::SleepMillis(SPELL_TARGET_DELAY_MS),
+        ActionStep::Click(target.reference_click()),
+    ]
+}
+
+#[derive(Debug)]
 enum GameJobs {
     Console(Vec<ConsoleJob>),
     MouseClick(MouseClickJob),
@@ -631,6 +809,65 @@ struct LogEvent<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     text: &'a str,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Serialize)]
+struct HpStatusEvent {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    layout: &'static str,
+    players: [HpPlayerStatus; 2],
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
+struct HpPlayerStatus {
+    target: &'static str,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hp_percent: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+#[cfg(windows)]
+impl HpPlayerStatus {
+    fn known(target: PortraitTarget, reading: HpBarReading) -> Self {
+        Self {
+            target: target.command_suffix(),
+            status: "known",
+            hp_percent: Some(reading.hp_percent),
+            confidence: Some(reading.confidence),
+            reason: None,
+        }
+    }
+
+    fn unknown(target: PortraitTarget, status: &'static str, reason: &'static str) -> Self {
+        Self {
+            target: target.command_suffix(),
+            status,
+            hp_percent: None,
+            confidence: None,
+            reason: Some(reason),
+        }
+    }
+
+    fn unknown_with_confidence(
+        target: PortraitTarget,
+        reason: &'static str,
+        confidence: f32,
+    ) -> Self {
+        Self {
+            target: target.command_suffix(),
+            status: "unknown",
+            hp_percent: None,
+            confidence: Some(confidence),
+            reason: Some(reason),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -731,6 +968,89 @@ fn send_json_line<T: Serialize>(
     writer.write_all(b"\n")?;
     writer.flush()?;
     Ok(line)
+}
+
+fn is_hp_green_pixel(pixel: RgbPixel) -> bool {
+    let green = pixel.green as u16;
+    green >= 80
+        && green.saturating_mul(4) >= (pixel.red as u16).saturating_mul(5)
+        && green.saturating_mul(4) >= (pixel.blue as u16).saturating_mul(5)
+}
+
+fn is_hp_background_pixel(pixel: RgbPixel) -> bool {
+    pixel.red <= 80 && pixel.green <= 80 && pixel.blue <= 80
+}
+
+fn analyze_hp_bar_pixels(width: usize, height: usize, pixels: &[RgbPixel]) -> HpBarAnalysis {
+    if width == 0 || height == 0 || pixels.len() != width.saturating_mul(height) {
+        return HpBarAnalysis::Unknown {
+            reason: "invalid_sample_dimensions",
+            confidence: 0.0,
+        };
+    }
+
+    let mut expected_pixels = 0usize;
+    let mut green_columns = 0usize;
+    let mut leading_green_columns = 0usize;
+    let mut in_leading_fill = true;
+    let mut green_pixels_in_leading_fill = 0usize;
+
+    for x in 0..width {
+        let mut column_green = 0usize;
+        for y in 0..height {
+            let pixel = pixels[y * width + x];
+            if is_hp_green_pixel(pixel) {
+                column_green += 1;
+                expected_pixels += 1;
+            } else if is_hp_background_pixel(pixel) {
+                expected_pixels += 1;
+            }
+        }
+
+        let filled = column_green.saturating_mul(2) >= height;
+        if filled {
+            green_columns += 1;
+        }
+        if in_leading_fill && filled {
+            leading_green_columns += 1;
+            green_pixels_in_leading_fill += column_green;
+        } else {
+            in_leading_fill = false;
+        }
+    }
+
+    let crop_confidence = expected_pixels as f32 / pixels.len() as f32;
+    if crop_confidence < HP_MIN_CONFIDENCE {
+        return HpBarAnalysis::Unknown {
+            reason: "unexpected_bar_pixels",
+            confidence: crop_confidence,
+        };
+    }
+
+    if green_columns == 0 {
+        return HpBarAnalysis::Unknown {
+            reason: "no_green_hp_fill",
+            confidence: crop_confidence,
+        };
+    }
+
+    let fill_confidence = if leading_green_columns == 0 {
+        0.0
+    } else {
+        green_pixels_in_leading_fill as f32 / (leading_green_columns * height) as f32
+    };
+    let confidence = crop_confidence.min(fill_confidence);
+    if confidence < HP_MIN_CONFIDENCE {
+        return HpBarAnalysis::Unknown {
+            reason: "low_green_fill_confidence",
+            confidence,
+        };
+    }
+
+    HpBarAnalysis::Known(HpBarReading {
+        hp_percent: (leading_green_columns as f32 * 100.0) / width as f32,
+        confidence,
+    })
 }
 
 #[cfg(windows)]
@@ -1254,7 +1574,42 @@ fn parse_mouse_click_job(trimmed: &str) -> Option<Result<MouseClickJob, String>>
     )
 }
 
-fn parse_game_action(trimmed: &str) -> Option<GameAction> {
+fn parse_generic_spell_action(trimmed: &str) -> Option<Result<GameAction, String>> {
+    let lower = trimmed.to_ascii_lowercase();
+    let (prefix_len, target) = if lower.starts_with("cast_spell_on_player_2") {
+        ("cast_spell_on_player_2".len(), PortraitTarget::Second)
+    } else if lower.starts_with("cast_spell_on_player") {
+        ("cast_spell_on_player".len(), PortraitTarget::First)
+    } else {
+        return None;
+    };
+
+    let args = trimmed[prefix_len..].trim();
+    let Some(hotkey_raw) = args.strip_prefix("hotkey=") else {
+        return Some(Err(
+            "generic spell action usage: cast_spell_on_player[_2] hotkey=<1|2|3|4>".to_owned(),
+        ));
+    };
+    let hotkey_raw = hotkey_raw.trim();
+    if hotkey_raw.len() != 1 {
+        return Some(Err(format!(
+            "unsupported spell hotkey {hotkey_raw:?}; expected 1, 2, 3, or 4"
+        )));
+    }
+    let hotkey = hotkey_raw.as_bytes()[0];
+    if !(b'1'..=b'4').contains(&hotkey) {
+        return Some(Err(format!(
+            "unsupported spell hotkey {hotkey_raw:?}; expected 1, 2, 3, or 4"
+        )));
+    }
+    Some(Ok(GameAction::CastSpellOnPortrait { target, hotkey }))
+}
+
+fn parse_game_action(trimmed: &str) -> Option<Result<GameAction, String>> {
+    if let Some(generic) = parse_generic_spell_action(trimmed) {
+        return Some(generic);
+    }
+
     if trimmed.eq_ignore_ascii_case("cast_first_spell_on_player")
         || trimmed.eq_ignore_ascii_case("cast first spell on player")
         || trimmed.eq_ignore_ascii_case("use 4th spell slot on character")
@@ -1262,29 +1617,35 @@ fn parse_game_action(trimmed: &str) -> Option<GameAction> {
         || trimmed.eq_ignore_ascii_case("use 4th spell on character")
         || trimmed.eq_ignore_ascii_case("use_4th_spell_on_character")
     {
-        Some(GameAction::CastFirstSpellOnPortrait(PortraitTarget::First))
+        Some(Ok(GameAction::CastFirstSpellOnPortrait(
+            PortraitTarget::First,
+        )))
     } else if trimmed.eq_ignore_ascii_case("cast_first_spell_on_player_2")
         || trimmed.eq_ignore_ascii_case("cast first spell on player 2")
     {
-        Some(GameAction::CastFirstSpellOnPortrait(PortraitTarget::Second))
+        Some(Ok(GameAction::CastFirstSpellOnPortrait(
+            PortraitTarget::Second,
+        )))
     } else if trimmed.eq_ignore_ascii_case("cast_second_spell_on_player")
         || trimmed.eq_ignore_ascii_case("cast second spell on player")
     {
-        Some(GameAction::CastSecondSpellOnPortrait(PortraitTarget::First))
+        Some(Ok(GameAction::CastSecondSpellOnPortrait(
+            PortraitTarget::First,
+        )))
     } else if trimmed.eq_ignore_ascii_case("cast_second_spell_on_player_2")
         || trimmed.eq_ignore_ascii_case("cast second spell on player 2")
     {
-        Some(GameAction::CastSecondSpellOnPortrait(
+        Some(Ok(GameAction::CastSecondSpellOnPortrait(
             PortraitTarget::Second,
-        ))
+        )))
     } else if trimmed.eq_ignore_ascii_case("follow_player")
         || trimmed.eq_ignore_ascii_case("follow player")
     {
-        Some(GameAction::FollowPortrait(PortraitTarget::First))
+        Some(Ok(GameAction::FollowPortrait(PortraitTarget::First)))
     } else if trimmed.eq_ignore_ascii_case("follow_player_2")
         || trimmed.eq_ignore_ascii_case("follow player 2")
     {
-        Some(GameAction::FollowPortrait(PortraitTarget::Second))
+        Some(Ok(GameAction::FollowPortrait(PortraitTarget::Second)))
     } else {
         None
     }
@@ -1297,7 +1658,7 @@ fn game_jobs_for_text(text: &str) -> Result<GameJobs, String> {
     }
 
     if let Some(action) = parse_game_action(trimmed) {
-        return Ok(GameJobs::Action(action));
+        return action.map(GameJobs::Action);
     }
 
     if trimmed.eq_ignore_ascii_case("read_state") || trimmed.eq_ignore_ascii_case("state") {
@@ -1348,6 +1709,181 @@ fn game_client_size(state: &BridgeState) -> Result<(i32, i32), String> {
     Ok((width, height))
 }
 
+#[cfg(windows)]
+fn capture_hp_bar_pixels(window: Hwnd, region: HpBarRegion) -> Result<Vec<RgbPixel>, String> {
+    if region.width <= 0 || region.height <= 0 {
+        return Err("invalid HP capture region".to_owned());
+    }
+
+    let src_dc = unsafe { GetDC(window) };
+    if src_dc.is_null() {
+        let error = unsafe { GetLastError() };
+        return Err(format!("GetDC failed with error {error}"));
+    }
+
+    let mem_dc = unsafe { CreateCompatibleDC(src_dc) };
+    if mem_dc.is_null() {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            ReleaseDC(window, src_dc);
+        }
+        return Err(format!("CreateCompatibleDC failed with error {error}"));
+    }
+
+    let mut bitmap_info = WinBitmapInfo {
+        header: WinBitmapInfoHeader {
+            size: std::mem::size_of::<WinBitmapInfoHeader>() as u32,
+            width: region.width,
+            height: -region.height,
+            planes: 1,
+            bit_count: 32,
+            compression: BI_RGB,
+            size_image: 0,
+            x_pels_per_meter: 0,
+            y_pels_per_meter: 0,
+            clr_used: 0,
+            clr_important: 0,
+        },
+        colors: [WinRgbQuad {
+            blue: 0,
+            green: 0,
+            red: 0,
+            reserved: 0,
+        }],
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let bitmap = unsafe {
+        CreateDIBSection(
+            mem_dc,
+            &mut bitmap_info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if bitmap.is_null() || bits.is_null() {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            DeleteDC(mem_dc);
+            ReleaseDC(window, src_dc);
+        }
+        return Err(format!("CreateDIBSection failed with error {error}"));
+    }
+
+    let old_object = unsafe { SelectObject(mem_dc, bitmap as Hgdiobj) };
+    if old_object.is_null() {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            DeleteObject(bitmap as Hgdiobj);
+            DeleteDC(mem_dc);
+            ReleaseDC(window, src_dc);
+        }
+        return Err(format!("SelectObject failed with error {error}"));
+    }
+
+    let copied = unsafe {
+        BitBlt(
+            mem_dc,
+            0,
+            0,
+            region.width,
+            region.height,
+            src_dc,
+            region.x,
+            region.y,
+            SRCCOPY,
+        )
+    };
+
+    let result = if copied == 0 {
+        let error = unsafe { GetLastError() };
+        Err(format!("BitBlt failed with error {error}"))
+    } else {
+        let pixel_count = (region.width as usize).saturating_mul(region.height as usize);
+        let bytes = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), pixel_count * 4) };
+        let mut pixels = Vec::with_capacity(pixel_count);
+        for bgra in bytes.chunks_exact(4) {
+            pixels.push(RgbPixel {
+                red: bgra[2],
+                green: bgra[1],
+                blue: bgra[0],
+            });
+        }
+        Ok(pixels)
+    };
+
+    unsafe {
+        SelectObject(mem_dc, old_object);
+        DeleteObject(bitmap as Hgdiobj);
+        DeleteDC(mem_dc);
+        ReleaseDC(window, src_dc);
+    }
+
+    result
+}
+
+#[cfg(windows)]
+fn hp_status_for_region(window: Hwnd, region: HpBarRegion) -> HpPlayerStatus {
+    let pixels = match capture_hp_bar_pixels(window, region) {
+        Ok(pixels) => pixels,
+        Err(_) => {
+            return HpPlayerStatus::unknown(region.target, "capture_error", "capture_failed");
+        }
+    };
+    match analyze_hp_bar_pixels(region.width as usize, region.height as usize, &pixels) {
+        HpBarAnalysis::Known(reading) => HpPlayerStatus::known(region.target, reading),
+        HpBarAnalysis::Unknown { reason, confidence } => {
+            HpPlayerStatus::unknown_with_confidence(region.target, reason, confidence)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn unsupported_resolution_hp_event(reason: &'static str) -> HpStatusEvent {
+    HpStatusEvent {
+        kind: "hp_status",
+        layout: HP_LAYOUT_NAME,
+        players: [
+            HpPlayerStatus::unknown(PortraitTarget::First, "unsupported_resolution", reason),
+            HpPlayerStatus::unknown(PortraitTarget::Second, "unsupported_resolution", reason),
+        ],
+    }
+}
+
+#[cfg(windows)]
+fn build_hp_status_event(state: &BridgeState) -> HpStatusEvent {
+    let (client_width, client_height) = match game_client_size(state) {
+        Ok(size) => size,
+        Err(_) => return unsupported_resolution_hp_event("client_size_unavailable"),
+    };
+    if client_width != HP_LAYOUT_WIDTH || client_height != HP_LAYOUT_HEIGHT {
+        return unsupported_resolution_hp_event("expected_1024x768");
+    }
+
+    let window = match game_window_handle(state, "HP telemetry capture") {
+        Ok(window) => window,
+        Err(_) => return unsupported_resolution_hp_event("window_unavailable"),
+    };
+    HpStatusEvent {
+        kind: "hp_status",
+        layout: HP_LAYOUT_NAME,
+        players: [
+            hp_status_for_region(window, HP_SAMPLE_REGIONS[0]),
+            hp_status_for_region(window, HP_SAMPLE_REGIONS[1]),
+        ],
+    }
+}
+
+#[cfg(windows)]
+fn send_hp_status_event(state: &BridgeState, connection: &mut Connection) -> Result<(), String> {
+    let event = build_hp_status_event(state);
+    let line = send_json_line(&mut connection.writer, &event)
+        .map_err(|error| format!("send HP telemetry failed: {error}"))?;
+    append_probe_log_state(state, &format!("sent HP telemetry {line}"));
+    Ok(())
+}
+
 fn scale_reference_coordinate(coordinate: i32, current_size: i32, reference_size: i32) -> i32 {
     (((coordinate as i64 * current_size as i64) + (reference_size as i64 / 2))
         / reference_size as i64) as i32
@@ -1374,7 +1910,7 @@ fn scaled_reference_click(target: ReferenceClick, width: i32, height: i32) -> Mo
 #[cfg(windows)]
 fn run_action_click_step(
     state: &BridgeState,
-    command: &'static str,
+    command: &str,
     target: ReferenceClick,
     width: i32,
     height: i32,
@@ -1401,7 +1937,7 @@ fn run_action_click_step(
 #[cfg(windows)]
 fn run_action_key_step(
     state: &BridgeState,
-    command: &'static str,
+    command: &str,
     job: KeyPressJob,
     delayed: bool,
 ) -> Result<(), String> {
@@ -1425,8 +1961,8 @@ fn run_action_key_step(
 #[cfg(windows)]
 fn run_action_steps(
     state: &'static BridgeState,
-    command: &'static str,
-    steps: &'static [ActionStep],
+    command: &str,
+    steps: &[ActionStep],
     width: i32,
     height: i32,
     delayed: bool,
@@ -1452,8 +1988,8 @@ fn run_action_steps(
 #[cfg(windows)]
 fn run_action_sequence(
     state: &'static BridgeState,
-    command: &'static str,
-    steps: &'static [ActionStep],
+    command: &str,
+    steps: &[ActionStep],
 ) -> Result<(), String> {
     let (client_width, client_height) = game_client_size(state)?;
     append_timestamped_log(
@@ -1470,7 +2006,15 @@ fn run_action_sequence(
 
 #[cfg(windows)]
 fn run_game_action(state: &'static BridgeState, action: GameAction) -> Result<(), String> {
-    run_action_sequence(state, action.command(), action.sequence())
+    if let Some(sequence) = action.static_sequence() {
+        return run_action_sequence(state, action.command(), sequence);
+    }
+    let GameAction::CastSpellOnPortrait { target, hotkey } = action else {
+        unreachable!("only generic spell actions omit a static sequence");
+    };
+    let command = action.command();
+    let sequence = spell_action_sequence(target, hotkey);
+    run_action_sequence(state, command, &sequence)
 }
 
 #[cfg(windows)]
@@ -1656,12 +2200,14 @@ fn bridge_worker_loop(state: &'static BridgeState) {
     let mut connection: Option<Connection> = None;
     let mut next_connect_attempt = Instant::now();
     let mut last_connect_error: Option<String> = None;
+    let mut next_hp_sample = Instant::now();
 
     loop {
         if connection.is_none() && Instant::now() >= next_connect_attempt {
             match open_connection(state) {
                 Ok(new_connection) => {
                     last_connect_error = None;
+                    next_hp_sample = Instant::now();
                     connection = Some(new_connection);
                 }
                 Err(error) => {
@@ -1683,6 +2229,15 @@ fn bridge_worker_loop(state: &'static BridgeState) {
             connection = None;
             next_connect_attempt = Instant::now() + RECONNECT_INTERVAL;
             continue;
+        }
+        if Instant::now() >= next_hp_sample {
+            if let Err(error) = send_hp_status_event(state, active_connection) {
+                append_probe_log_state(state, &error);
+                connection = None;
+                next_connect_attempt = Instant::now() + RECONNECT_INTERVAL;
+                continue;
+            }
+            next_hp_sample = Instant::now() + HP_TELEMETRY_INTERVAL;
         }
 
         let mut line = String::new();
@@ -2183,6 +2738,103 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn hp_green_pixel_classification_is_conservative() {
+        assert!(is_hp_green_pixel(RgbPixel {
+            red: 20,
+            green: 180,
+            blue: 30,
+        }));
+        assert!(!is_hp_green_pixel(RgbPixel {
+            red: 180,
+            green: 120,
+            blue: 30,
+        }));
+    }
+
+    #[test]
+    fn hp_bar_analysis_estimates_full_and_half_fill() {
+        let green = RgbPixel {
+            red: 20,
+            green: 180,
+            blue: 30,
+        };
+        let dark = RgbPixel {
+            red: 12,
+            green: 10,
+            blue: 8,
+        };
+
+        let full = vec![green; 8 * 4];
+        let HpBarAnalysis::Known(full_reading) = analyze_hp_bar_pixels(8, 4, &full) else {
+            panic!("full green bar should be known");
+        };
+        assert_eq!(full_reading.hp_percent, 100.0);
+        assert_eq!(full_reading.confidence, 1.0);
+
+        let mut half = Vec::with_capacity(8 * 4);
+        for _y in 0..4 {
+            half.extend([green; 4]);
+            half.extend([dark; 4]);
+        }
+        let HpBarAnalysis::Known(half_reading) = analyze_hp_bar_pixels(8, 4, &half) else {
+            panic!("half green bar should be known");
+        };
+        assert_eq!(half_reading.hp_percent, 50.0);
+        assert_eq!(half_reading.confidence, 1.0);
+    }
+
+    #[test]
+    fn hp_bar_analysis_fails_closed_without_green_fill() {
+        let dark = RgbPixel {
+            red: 12,
+            green: 10,
+            blue: 8,
+        };
+        let HpBarAnalysis::Unknown { reason, .. } = analyze_hp_bar_pixels(8, 4, &[dark; 32]) else {
+            panic!("bar with no green fill must be unknown");
+        };
+        assert_eq!(reason, "no_green_hp_fill");
+    }
+
+    #[test]
+    fn hp_bar_analysis_rejects_low_confidence_pixels() {
+        let red = RgbPixel {
+            red: 180,
+            green: 20,
+            blue: 20,
+        };
+        let HpBarAnalysis::Unknown { reason, confidence } = analyze_hp_bar_pixels(8, 4, &[red; 32])
+        else {
+            panic!("red crop should be unknown");
+        };
+        assert_eq!(reason, "unexpected_bar_pixels");
+        assert_eq!(confidence, 0.0);
+    }
+
+    #[test]
+    fn generic_spell_action_validates_hotkeys_and_target() {
+        match game_jobs_for_text("cast_spell_on_player_2 hotkey=4").expect("generic spell action") {
+            GameJobs::Action(GameAction::CastSpellOnPortrait { target, hotkey }) => {
+                assert_eq!(target, PortraitTarget::Second);
+                assert_eq!(hotkey, b'4');
+                assert_eq!(
+                    spell_action_sequence(target, hotkey),
+                    [
+                        ActionStep::KeyPress(KeyPressJob::new(b'4')),
+                        ActionStep::SleepMillis(SPELL_TARGET_DELAY_MS),
+                        ActionStep::Click(ReferenceClick::SecondCharacterPortrait),
+                    ]
+                );
+            }
+            other => panic!("generic spell command mapped to {other:?}"),
+        }
+
+        let error = game_jobs_for_text("cast_spell_on_player hotkey=5")
+            .expect_err("invalid spell hotkey must fail");
+        assert!(error.contains("unsupported spell hotkey"), "{error}");
     }
 
     #[test]

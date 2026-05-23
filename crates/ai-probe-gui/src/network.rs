@@ -7,7 +7,10 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::protocol::{KeyName, SendStringCommand, parse_client_key_snapshot_line};
+use crate::protocol::{
+    ClientHpStatus, KeyName, SendStringCommand, parse_client_hp_status_line,
+    parse_client_key_snapshot_line,
+};
 
 pub const SERVER_ADDR: &str = "0.0.0.0:8400";
 
@@ -42,6 +45,10 @@ pub enum NetworkEvent {
         trigger: KeyName,
         keys: Vec<KeyName>,
         repeat: bool,
+    },
+    HpStatus {
+        client_id: u64,
+        status: ClientHpStatus,
     },
     CommandSent {
         client_id: u64,
@@ -374,6 +381,7 @@ fn run_reader(
         match line {
             Ok(line) => {
                 let key_snapshot = parse_client_key_snapshot_line(&line);
+                let hp_status = parse_client_hp_status_line(&line);
                 send_event(
                     &egui_ctx,
                     &event_tx,
@@ -389,6 +397,13 @@ fn run_reader(
                             keys: snapshot.keys,
                             repeat: snapshot.repeat,
                         },
+                    );
+                }
+                if let Some(status) = hp_status {
+                    send_event(
+                        &egui_ctx,
+                        &event_tx,
+                        NetworkEvent::HpStatus { client_id, status },
                     );
                 }
             }
@@ -562,6 +577,61 @@ mod tests {
                 assert!(!repeat);
             }
             other => panic!("expected ClientKeySnapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_emits_typed_hp_status_after_raw_line() {
+        let (event_tx, event_rx) = mpsc::channel();
+        let (_ui_command_tx, ui_command_rx) = mpsc::channel();
+        let state = spawn_server_at(
+            "127.0.0.1:0",
+            egui::Context::default(),
+            event_tx,
+            ui_command_rx,
+        );
+
+        match recv_event(&event_rx) {
+            NetworkEvent::ServerStarted { .. } => {}
+            other => panic!("expected ServerStarted, got {other:?}"),
+        }
+
+        let mut client_stream = TcpStream::connect(state.listen_addr).expect("connect test client");
+        client_stream
+            .write_all(
+                b"{\"type\":\"hp_status\",\"layout\":\"evil-islands-1024x768\",\"players\":[{\"target\":\"player\",\"status\":\"known\",\"hp_percent\":75.0,\"confidence\":0.9}]}\n",
+            )
+            .expect("write HP status");
+        client_stream.flush().expect("flush HP status");
+
+        let client_id = match recv_event(&event_rx) {
+            NetworkEvent::ClientConnected { client_id, .. } => client_id,
+            other => panic!("expected ClientConnected, got {other:?}"),
+        };
+        match recv_event(&event_rx) {
+            NetworkEvent::ClientLine {
+                client_id: seen_client_id,
+                line,
+            } => {
+                assert_eq!(seen_client_id, client_id);
+                assert_eq!(
+                    line,
+                    r#"{"type":"hp_status","layout":"evil-islands-1024x768","players":[{"target":"player","status":"known","hp_percent":75.0,"confidence":0.9}]}"#
+                );
+            }
+            other => panic!("expected ClientLine, got {other:?}"),
+        }
+        match recv_event(&event_rx) {
+            NetworkEvent::HpStatus {
+                client_id: seen_client_id,
+                status,
+            } => {
+                assert_eq!(seen_client_id, client_id);
+                assert_eq!(status.layout, "evil-islands-1024x768");
+                assert_eq!(status.players[0].target, "player");
+                assert_eq!(status.players[0].hp_percent, Some(75.0));
+            }
+            other => panic!("expected HpStatus, got {other:?}"),
         }
     }
 }

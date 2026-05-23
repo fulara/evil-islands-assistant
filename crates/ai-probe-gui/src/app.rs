@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::hotkeys::HotkeyEvent;
 use crate::network::{NetworkEvent, NetworkState, UiCommand};
-use crate::protocol::KeyName;
+use crate::protocol::{ClientHpStatus, KeyName};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetPortrait {
     First,
@@ -26,7 +27,193 @@ impl TargetPortrait {
             Self::Second => "2nd portrait",
         }
     }
+
+    fn from_hp_target(target: &str) -> Option<Self> {
+        match target {
+            "player" => Some(Self::First),
+            "player_2" => Some(Self::Second),
+            _ => None,
+        }
+    }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionTemplate {
+    HpBelowThreshold,
+    Periodic,
+}
+
+impl ActionTemplate {
+    fn label(self) -> &'static str {
+        match self {
+            Self::HpBelowThreshold => "Cast spell when HP below threshold",
+            Self::Periodic => "Cast spell every interval",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HpSlotKind {
+    Unknown,
+    Known,
+    UnsupportedResolution,
+    CaptureError,
+}
+
+#[derive(Clone, Debug)]
+struct HpSlotState {
+    kind: HpSlotKind,
+    percent: Option<f32>,
+    confidence: Option<f32>,
+    reason: String,
+    received_at: Option<Instant>,
+}
+
+impl Default for HpSlotState {
+    fn default() -> Self {
+        Self {
+            kind: HpSlotKind::Unknown,
+            percent: None,
+            confidence: None,
+            reason: "no telemetry yet".to_owned(),
+            received_at: None,
+        }
+    }
+}
+
+impl HpSlotState {
+    fn from_telemetry(
+        status: &str,
+        percent: Option<f32>,
+        confidence: Option<f32>,
+        reason: Option<String>,
+        received_at: Instant,
+    ) -> Self {
+        let kind = match status {
+            "known" => HpSlotKind::Known,
+            "unsupported_resolution" => HpSlotKind::UnsupportedResolution,
+            "capture_error" => HpSlotKind::CaptureError,
+            _ => HpSlotKind::Unknown,
+        };
+        Self {
+            kind,
+            percent: if kind == HpSlotKind::Known {
+                percent
+            } else {
+                None
+            },
+            confidence,
+            reason: reason.unwrap_or_else(|| status.to_owned()),
+            received_at: Some(received_at),
+        }
+    }
+
+    fn display_text(&self, now: Instant) -> String {
+        if self.is_stale(now) {
+            return "stale".to_owned();
+        }
+        match self.kind {
+            HpSlotKind::Known => format!(
+                "{:.0}% HP, confidence {:.2}",
+                self.percent.unwrap_or(0.0),
+                self.confidence.unwrap_or(0.0)
+            ),
+            HpSlotKind::Unknown => format!("unknown: {}", self.reason),
+            HpSlotKind::UnsupportedResolution => format!("unsupported: {}", self.reason),
+            HpSlotKind::CaptureError => format!("capture error: {}", self.reason),
+        }
+    }
+
+    fn is_stale(&self, now: Instant) -> bool {
+        self.received_at
+            .is_none_or(|received_at| now.duration_since(received_at) > HP_STALE_AFTER)
+    }
+
+    fn fresh_known_percent(&self, now: Instant) -> Result<f32, String> {
+        if self.is_stale(now) {
+            return Err("HP telemetry stale".to_owned());
+        }
+        if self.kind != HpSlotKind::Known {
+            return Err(format!("HP telemetry not known: {}", self.reason));
+        }
+        let confidence = self.confidence.unwrap_or(0.0);
+        if confidence < HP_MIN_CONFIDENCE {
+            return Err(format!("HP confidence too low: {confidence:.2}"));
+        }
+        self.percent
+            .ok_or_else(|| "known HP missing percent".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct PartyHpState {
+    first: HpSlotState,
+    second: HpSlotState,
+}
+
+impl PartyHpState {
+    fn get(&self, target: TargetPortrait) -> &HpSlotState {
+        match target {
+            TargetPortrait::First => &self.first,
+            TargetPortrait::Second => &self.second,
+        }
+    }
+
+    fn get_mut(&mut self, target: TargetPortrait) -> &mut HpSlotState {
+        match target {
+            TargetPortrait::First => &mut self.first,
+            TargetPortrait::Second => &mut self.second,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AutomationAction {
+    id: u64,
+    enabled: bool,
+    target: TargetPortrait,
+    hotkey: u8,
+    kind: AutomationActionKind,
+    last_cast_at: Option<Instant>,
+    status: String,
+}
+
+#[derive(Clone, Debug)]
+enum AutomationActionKind {
+    HpBelowThreshold { threshold_percent: f32 },
+    Periodic { interval_seconds: f32 },
+}
+
+impl AutomationAction {
+    fn from_template(id: u64, template: ActionTemplate) -> Self {
+        let kind = match template {
+            ActionTemplate::HpBelowThreshold => AutomationActionKind::HpBelowThreshold {
+                threshold_percent: 70.0,
+            },
+            ActionTemplate::Periodic => AutomationActionKind::Periodic {
+                interval_seconds: 30.0,
+            },
+        };
+        Self {
+            id,
+            enabled: true,
+            target: TargetPortrait::First,
+            hotkey: b'1',
+            kind,
+            last_cast_at: None,
+            status: "waiting".to_owned(),
+        }
+    }
+}
+
+enum AutomationDecision {
+    Cast { target: TargetPortrait, hotkey: u8 },
+    Wait(String),
+}
+
+const HP_STALE_AFTER: Duration = Duration::from_secs(2);
+const HP_MIN_CONFIDENCE: f32 = 0.75;
+const HP_THRESHOLD_CAST_COOLDOWN: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssistantAction {
@@ -105,6 +292,11 @@ pub struct ProbeGuiApp {
     active_assistant_client_id: Option<u64>,
     active_player_client_id: Option<u64>,
     target_portrait: TargetPortrait,
+    hp_state: PartyHpState,
+    automation_enabled: bool,
+    new_action_template: ActionTemplate,
+    automation_actions: Vec<AutomationAction>,
+    next_action_id: u64,
 }
 #[derive(Debug)]
 struct ClientRow {
@@ -138,6 +330,11 @@ impl ProbeGuiApp {
             active_assistant_client_id: None,
             active_player_client_id: None,
             target_portrait: TargetPortrait::First,
+            hp_state: PartyHpState::default(),
+            automation_enabled: false,
+            new_action_template: ActionTemplate::HpBelowThreshold,
+            automation_actions: Vec::new(),
+            next_action_id: 1,
         }
     }
 
@@ -204,6 +401,9 @@ impl ProbeGuiApp {
                     repeat,
                 } => {
                     self.handle_client_key_snapshot(client_id, trigger, keys, repeat);
+                }
+                NetworkEvent::HpStatus { client_id, status } => {
+                    self.apply_hp_status(client_id, status, Instant::now());
                 }
                 NetworkEvent::CommandSent { client_id, line } => {
                     self.push_log(Some(client_id), "out", line);
@@ -342,57 +542,155 @@ impl ProbeGuiApp {
         }
     }
 
-    fn send_assistant_action(&mut self, action: AssistantAction) {
-        let Some(assistant_client_id) = self.active_assistant_client_id else {
-            self.push_log(
-                None,
-                "err",
-                format!("no active assistant selected for {}", action.label()),
+    fn apply_hp_status(&mut self, client_id: u64, status: ClientHpStatus, received_at: Instant) {
+        for player in status.players {
+            let Some(target) = TargetPortrait::from_hp_target(&player.target) else {
+                continue;
+            };
+            *self.hp_state.get_mut(target) = HpSlotState::from_telemetry(
+                &player.status,
+                player.hp_percent,
+                player.confidence,
+                player.reason,
+                received_at,
             );
-            return;
+        }
+        self.push_log(
+            Some(client_id),
+            "hp",
+            format!("updated HP telemetry layout={}", status.layout),
+        );
+    }
+
+    fn add_automation_action(&mut self, template: ActionTemplate) {
+        let id = self.next_action_id;
+        self.next_action_id += 1;
+        self.automation_actions
+            .push(AutomationAction::from_template(id, template));
+    }
+
+    fn spell_command(target: TargetPortrait, hotkey: u8) -> String {
+        format!(
+            "cast_spell_on_{} hotkey={}",
+            target.command_suffix(),
+            hotkey as char
+        )
+    }
+
+    fn send_text_to_active_assistant(&mut self, text: String) -> Result<(), String> {
+        let Some(assistant_client_id) = self.active_assistant_client_id else {
+            return Err("no active assistant selected".to_owned());
         };
         if !self.client_is_connected(assistant_client_id) {
             self.active_assistant_client_id = None;
-            self.push_log(
-                Some(assistant_client_id),
-                "err",
-                "active assistant is disconnected".to_owned(),
-            );
-            return;
+            return Err("active assistant is disconnected".to_owned());
         }
 
         let Some(player_client_id) = self.active_player_client_id else {
-            self.push_log(
-                None,
-                "err",
-                format!("no active player selected for {}", action.label()),
-            );
-            return;
+            return Err("no active player selected".to_owned());
         };
         if !self.client_is_connected(player_client_id) {
             self.active_player_client_id = None;
-            self.push_log(
-                Some(player_client_id),
-                "err",
-                "active player is disconnected".to_owned(),
-            );
-            return;
+            return Err("active player is disconnected".to_owned());
         }
 
-        let text = action.command(self.target_portrait);
-        if self
-            .ui_command_tx
+        self.ui_command_tx
             .send(UiCommand::SendString {
                 client_id: assistant_client_id,
                 text,
             })
-            .is_err()
-        {
-            self.push_log(
-                Some(assistant_client_id),
-                "err",
-                "command queue is unavailable".to_owned(),
-            );
+            .map_err(|_| "command queue is unavailable".to_owned())
+    }
+
+    fn evaluate_automation_action(
+        &self,
+        action: &AutomationAction,
+        now: Instant,
+    ) -> AutomationDecision {
+        if !action.enabled {
+            return AutomationDecision::Wait("disabled".to_owned());
+        }
+
+        let hp_percent = match self.hp_state.get(action.target).fresh_known_percent(now) {
+            Ok(percent) => percent,
+            Err(reason) => return AutomationDecision::Wait(reason),
+        };
+
+        match action.kind {
+            AutomationActionKind::HpBelowThreshold { threshold_percent } => {
+                if hp_percent >= threshold_percent {
+                    return AutomationDecision::Wait(format!(
+                        "waiting: HP {:.0}% >= threshold {:.0}%",
+                        hp_percent, threshold_percent
+                    ));
+                }
+                if let Some(last_cast_at) = action.last_cast_at
+                    && now.duration_since(last_cast_at) < HP_THRESHOLD_CAST_COOLDOWN
+                {
+                    return AutomationDecision::Wait("cooldown".to_owned());
+                }
+                AutomationDecision::Cast {
+                    target: action.target,
+                    hotkey: action.hotkey,
+                }
+            }
+            AutomationActionKind::Periodic { interval_seconds } => {
+                let interval = Duration::from_secs_f32(interval_seconds.max(0.1));
+                if let Some(last_cast_at) = action.last_cast_at
+                    && now.duration_since(last_cast_at) < interval
+                {
+                    return AutomationDecision::Wait("waiting for interval".to_owned());
+                }
+                AutomationDecision::Cast {
+                    target: action.target,
+                    hotkey: action.hotkey,
+                }
+            }
+        }
+    }
+
+    fn tick_automation(&mut self, now: Instant) {
+        if !self.automation_enabled {
+            return;
+        }
+
+        for index in 0..self.automation_actions.len() {
+            let decision = {
+                let action = &self.automation_actions[index];
+                self.evaluate_automation_action(action, now)
+            };
+            match decision {
+                AutomationDecision::Wait(status) => {
+                    self.automation_actions[index].status = status;
+                }
+                AutomationDecision::Cast { target, hotkey } => {
+                    let command = Self::spell_command(target, hotkey);
+                    let action_id = self.automation_actions[index].id;
+                    match self.send_text_to_active_assistant(command.clone()) {
+                        Ok(()) => {
+                            let action = &mut self.automation_actions[index];
+                            action.last_cast_at = Some(now);
+                            action.status = format!("last cast: {command}");
+                            self.push_log(
+                                None,
+                                "auto",
+                                format!("action #{action_id} sent {command}"),
+                            );
+                        }
+                        Err(error) => {
+                            self.automation_actions[index].status = error.clone();
+                            self.push_log(None, "auto", format!("action #{action_id}: {error}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn send_assistant_action(&mut self, action: AssistantAction) {
+        let text = action.command(self.target_portrait);
+        if let Err(error) = self.send_text_to_active_assistant(text) {
+            self.push_log(None, "err", format!("{error} for {}", action.label()));
         }
     }
 
@@ -435,6 +733,9 @@ impl eframe::App for ProbeGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_network_events();
         self.drain_hotkey_events();
+        let now = Instant::now();
+        self.tick_automation(now);
+        ctx.request_repaint_after(Duration::from_millis(250));
 
         egui::SidePanel::left("clients")
             .resizable(true)
@@ -540,6 +841,17 @@ impl eframe::App for ProbeGuiApp {
             });
 
             ui.separator();
+            ui.heading("Party HP");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Player 1:");
+                ui.monospace(self.hp_state.first.display_text(now));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Player 2:");
+                ui.monospace(self.hp_state.second.display_text(now));
+            });
+
+            ui.separator();
             ui.heading("Actions");
             ui.horizontal(|ui| {
                 ui.label("Target portrait:");
@@ -569,6 +881,101 @@ impl eframe::App for ProbeGuiApp {
                     }
                 }
             });
+
+            ui.separator();
+            ui.heading("Automation");
+            ui.checkbox(&mut self.automation_enabled, "Enable automation");
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("new_action_template")
+                    .selected_text(self.new_action_template.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.new_action_template,
+                            ActionTemplate::HpBelowThreshold,
+                            ActionTemplate::HpBelowThreshold.label(),
+                        );
+                        ui.selectable_value(
+                            &mut self.new_action_template,
+                            ActionTemplate::Periodic,
+                            ActionTemplate::Periodic.label(),
+                        );
+                    });
+                if ui.button("Add action").clicked() {
+                    self.add_automation_action(self.new_action_template);
+                }
+            });
+
+            let mut remove_action_id = None;
+            for action in &mut self.automation_actions {
+                ui.group(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut action.enabled, "");
+                        ui.label(format!("#{}", action.id));
+                        ui.label(match &action.kind {
+                            AutomationActionKind::HpBelowThreshold { .. } => {
+                                ActionTemplate::HpBelowThreshold.label()
+                            }
+                            AutomationActionKind::Periodic { .. } => {
+                                ActionTemplate::Periodic.label()
+                            }
+                        });
+                        if ui.button("Remove").clicked() {
+                            remove_action_id = Some(action.id);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Character:");
+                        egui::ComboBox::from_id_salt(("automation_target", action.id))
+                            .selected_text(action.target.label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut action.target,
+                                    TargetPortrait::First,
+                                    TargetPortrait::First.label(),
+                                );
+                                ui.selectable_value(
+                                    &mut action.target,
+                                    TargetPortrait::Second,
+                                    TargetPortrait::Second.label(),
+                                );
+                            });
+                        ui.label("Spell:");
+                        egui::ComboBox::from_id_salt(("automation_hotkey", action.id))
+                            .selected_text((action.hotkey as char).to_string())
+                            .show_ui(ui, |ui| {
+                                for hotkey in b'1'..=b'4' {
+                                    ui.selectable_value(
+                                        &mut action.hotkey,
+                                        hotkey,
+                                        (hotkey as char).to_string(),
+                                    );
+                                }
+                            });
+                    });
+                    match &mut action.kind {
+                        AutomationActionKind::HpBelowThreshold { threshold_percent } => {
+                            ui.add(
+                                egui::Slider::new(threshold_percent, 1.0..=100.0)
+                                    .text("HP threshold %"),
+                            );
+                        }
+                        AutomationActionKind::Periodic { interval_seconds } => {
+                            ui.add(
+                                egui::Slider::new(interval_seconds, 1.0..=600.0)
+                                    .text("interval seconds"),
+                            );
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Status:");
+                        ui.monospace(&action.status);
+                    });
+                });
+            }
+            if let Some(action_id) = remove_action_id {
+                self.automation_actions
+                    .retain(|action| action.id != action_id);
+            }
 
             ui.horizontal(|ui| {
                 let can_send = self.selected_client_is_connected();
@@ -613,6 +1020,7 @@ impl eframe::App for ProbeGuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ClientHpPlayerStatus;
     use std::time::Duration;
 
     fn test_app() -> (ProbeGuiApp, mpsc::Receiver<UiCommand>) {
@@ -638,6 +1046,31 @@ mod tests {
                 connected: true,
             },
         );
+    }
+
+    fn hp_status(
+        target: &str,
+        status: &str,
+        hp_percent: Option<f32>,
+        confidence: Option<f32>,
+    ) -> ClientHpStatus {
+        ClientHpStatus {
+            layout: "evil-islands-1024x768".to_owned(),
+            players: vec![ClientHpPlayerStatus {
+                target: target.to_owned(),
+                status: status.to_owned(),
+                hp_percent,
+                confidence,
+                reason: None,
+            }],
+        }
+    }
+
+    fn activate_clients(app: &mut ProbeGuiApp) {
+        insert_connected_client(app, 1);
+        insert_connected_client(app, 2);
+        app.activate_assistant(1);
+        app.activate_player(2);
     }
 
     #[test]
@@ -779,5 +1212,171 @@ mod tests {
                 assert_eq!(text, "cast_second_spell_on_player_2");
             }
         }
+    }
+
+    #[test]
+    fn hp_status_updates_party_state() {
+        let (mut app, _ui_command_rx) = test_app();
+        let now = Instant::now();
+
+        app.apply_hp_status(1, hp_status("player", "known", Some(66.0), Some(0.9)), now);
+
+        assert_eq!(app.hp_state.first.kind, HpSlotKind::Known);
+        assert_eq!(app.hp_state.first.percent, Some(66.0));
+        assert_eq!(app.hp_state.first.confidence, Some(0.9));
+    }
+
+    #[test]
+    fn adding_action_templates_creates_editable_entries() {
+        let (mut app, _ui_command_rx) = test_app();
+
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.add_automation_action(ActionTemplate::Periodic);
+
+        assert_eq!(app.automation_actions.len(), 2);
+        assert!(app.automation_actions[0].enabled);
+        assert_eq!(app.automation_actions[0].target, TargetPortrait::First);
+        assert_eq!(app.automation_actions[0].hotkey, b'1');
+        assert!(matches!(
+            app.automation_actions[0].kind,
+            AutomationActionKind::HpBelowThreshold { .. }
+        ));
+        assert!(matches!(
+            app.automation_actions[1].kind,
+            AutomationActionKind::Periodic { .. }
+        ));
+    }
+
+    #[test]
+    fn disabled_action_entries_send_nothing() {
+        let (mut app, ui_command_rx) = test_app();
+        activate_clients(&mut app);
+        app.automation_enabled = true;
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.automation_actions[0].enabled = false;
+        app.apply_hp_status(
+            1,
+            hp_status("player", "known", Some(20.0), Some(0.9)),
+            Instant::now(),
+        );
+
+        app.tick_automation(Instant::now());
+
+        assert!(ui_command_rx.try_recv().is_err());
+        assert_eq!(app.automation_actions[0].status, "disabled");
+    }
+
+    #[test]
+    fn hp_threshold_action_sends_once_when_fresh_below_threshold() {
+        let (mut app, ui_command_rx) = test_app();
+        activate_clients(&mut app);
+        let now = Instant::now();
+        app.automation_enabled = true;
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.automation_actions[0].hotkey = b'3';
+        app.automation_actions[0].kind = AutomationActionKind::HpBelowThreshold {
+            threshold_percent: 50.0,
+        };
+        app.apply_hp_status(1, hp_status("player", "known", Some(25.0), Some(0.9)), now);
+
+        app.tick_automation(now);
+        app.tick_automation(now + Duration::from_millis(100));
+
+        match ui_command_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("automatic command")
+        {
+            UiCommand::SendString { client_id, text } => {
+                assert_eq!(client_id, 1);
+                assert_eq!(text, "cast_spell_on_player hotkey=3");
+            }
+        }
+        assert!(ui_command_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn hp_threshold_action_sends_nothing_for_unknown_or_stale_hp() {
+        let (mut app, ui_command_rx) = test_app();
+        activate_clients(&mut app);
+        let now = Instant::now();
+        app.automation_enabled = true;
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.apply_hp_status(1, hp_status("player", "unknown", None, Some(0.0)), now);
+
+        app.tick_automation(now);
+        assert!(ui_command_rx.try_recv().is_err());
+
+        app.apply_hp_status(1, hp_status("player", "known", Some(25.0), Some(0.9)), now);
+        app.tick_automation(now + HP_STALE_AFTER + Duration::from_millis(1));
+        assert!(ui_command_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn periodic_action_respects_interval_and_target_hotkey() {
+        let (mut app, ui_command_rx) = test_app();
+        activate_clients(&mut app);
+        let now = Instant::now();
+        app.automation_enabled = true;
+        app.add_automation_action(ActionTemplate::Periodic);
+        app.automation_actions[0].target = TargetPortrait::Second;
+        app.automation_actions[0].hotkey = b'4';
+        app.automation_actions[0].kind = AutomationActionKind::Periodic {
+            interval_seconds: 10.0,
+        };
+        app.apply_hp_status(
+            1,
+            hp_status("player_2", "known", Some(99.0), Some(0.9)),
+            now,
+        );
+
+        app.tick_automation(now);
+        app.tick_automation(now + Duration::from_secs(5));
+        app.apply_hp_status(
+            1,
+            hp_status("player_2", "known", Some(99.0), Some(0.9)),
+            now + Duration::from_secs(11),
+        );
+        app.tick_automation(now + Duration::from_secs(11));
+
+        let first = ui_command_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("first periodic command");
+        let second = ui_command_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("second periodic command");
+        for command in [first, second] {
+            match command {
+                UiCommand::SendString { client_id, text } => {
+                    assert_eq!(client_id, 1);
+                    assert_eq!(text, "cast_spell_on_player_2 hotkey=4");
+                }
+            }
+        }
+        assert!(ui_command_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn multiple_actions_keep_independent_cooldowns() {
+        let (mut app, ui_command_rx) = test_app();
+        activate_clients(&mut app);
+        let now = Instant::now();
+        app.automation_enabled = true;
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.add_automation_action(ActionTemplate::HpBelowThreshold);
+        app.automation_actions[0].hotkey = b'1';
+        app.automation_actions[1].hotkey = b'2';
+        app.apply_hp_status(1, hp_status("player", "known", Some(10.0), Some(0.9)), now);
+
+        app.tick_automation(now);
+
+        let commands: Vec<_> = (0..2)
+            .map(|_| {
+                ui_command_rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("automatic command")
+            })
+            .collect();
+        assert_eq!(commands.len(), 2);
+        assert!(ui_command_rx.try_recv().is_err());
     }
 }
