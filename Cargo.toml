@@ -6,9 +6,11 @@ edition = "2024"
 [dependencies]
 
 [workspace]
-members = ["crates/ai-probe-plugin", "crates/ai-probe-gui", "crates/mouse-blocker"]
+members = ["crates/ai-probe-gui", "crates/mouse-blocker"]
+exclude = ["crates/ai-probe-plugin"]
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = "symbols"
+panic = "abort"

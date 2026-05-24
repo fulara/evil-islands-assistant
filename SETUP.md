@@ -268,16 +268,27 @@ wine /path/to/EIStarter.exe
 If this fails, create a separate throwaway EIStarter test prefix, install only `dotnet48` + `vcrun2022`, and launch EIStarter there. Do not keep mutating the known-good base-game prefix indefinitely.
 
 
-## AI probe plugin notes
+## AI probe automation notes
 
-Repository-side tooling now exists in `~/repos/evil-islands`:
+Default automation is now the external agent flow:
 
-- `scripts/build-ai-probe-plugin.sh`
-- `scripts/attach-ai-probe-to-no-mod.sh`
-- `scripts/detach-ai-probe-from-no-mod.sh`
-- `scripts/attach-ai-probe-to-universal-mod.sh`
+1. start `ai-probe-gui` on the host;
+2. start `ai-probe-agent.exe` inside the Windows/Wine/VM session;
+3. select the connected agent in the GUI;
+4. configure manual or automatic support actions.
 
-Current preferred smoke-test path is **no mod** / `.0`, not Universal Mod.
+Copy or keep the `profiles/` directory next to the working directory used to start `ai-probe-agent.exe`, or pass `--profile-dir <path>`. The agent reads the resolution/HP-bar TOML profiles at startup; if the directory is absent it falls back to built-in 1024x768 and 1920x1080 layouts.
+
+Keyboard routing is VM-side: `B` enters assistant-input capture, streams swallowed key down/up events to the GUI, and the GUI forwards them to the active agent for system-level injection only when they come from the client marked as the player input source; `N` replaces the old host `Ctrl+Alt` action chords (`N+1`, `N+2`, `N+3`, `N+4`, `N+F`). These leader keys are intercepted by `ai-probe-agent.exe` before Evil Islands receives them.
+
+Repository-side tooling:
+
+- `scripts/build-ai-probe-agent.sh`
+- `scripts/build-ai-probe-gui.sh`
+- legacy/research only: `scripts/build-ai-probe-plugin.sh`, `scripts/attach-ai-probe-to-no-mod.sh`, `scripts/detach-ai-probe-from-no-mod.sh`, `scripts/attach-ai-probe-to-universal-mod.sh`
+For legacy plugin research, the preferred smoke-test path is **no mod** / `.0`, not Universal Mod.
+
+The plugin path is deprecated for normal HP/action automation. Keep using it only for addon/console/reverse-engineering research.
 
 Key confirmed behaviors:
 

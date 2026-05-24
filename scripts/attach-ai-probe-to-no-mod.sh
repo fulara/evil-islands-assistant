@@ -11,6 +11,7 @@ DECODER="$ROOT/tools/reg_decode/reg2ini.exe"
 ENCODER="$ROOT/tools/reg_encode/Ini2Reg.exe"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+echo "Deprecated: plugin attach is not the default automation flow. Use ai-probe-gui plus ai-probe-agent.exe unless you are doing plugin research." >&2
 
 if [[ ! -f "$DLL" ]]; then
   echo "Missing built DLL: $DLL" >&2

@@ -16,9 +16,11 @@ if ! command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
   exit 2
 fi
 
+echo "ai-probe-plugin is deprecated for the default automation flow; use scripts/build-ai-probe-agent.sh for the Windows-side agent." >&2
+
 cargo build \
-  --manifest-path "$ROOT/Cargo.toml" \
-  -p ai-probe-plugin \
+  --manifest-path "$ROOT/crates/ai-probe-plugin/Cargo.toml" \
+  --target-dir "$ROOT/target" \
   --target "$TARGET" \
   --release
 

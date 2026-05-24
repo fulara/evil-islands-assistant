@@ -1,0 +1,72 @@
+[screen]
+width = 1920
+height = 1080
+layout = "evil-islands-1920x1080"
+source = "derived-from-1024x768-profile"
+
+[party_area]
+x = 806
+y = 900
+w = 319
+h = 180
+notes = "Scaled bottom-center party area. Verify against a real 1920x1080 screenshot before relying on this profile for production automation."
+
+[players.player_1.portrait]
+x = 848
+y = 918
+w = 131
+h = 162
+target = "first_portrait"
+notes = "Scaled from 1024x768 profile and aligned with 1920x1080 reference portrait point."
+
+[players.player_1.hp_bar]
+x = 853
+y = 1058
+w = 120
+h = 6
+kind = "hp"
+fill_direction = "left_to_right"
+expected_color = "green"
+min_confidence = 0.75
+notes = "Scaled from verified 1024x768 HP bar. Requires visual verification on a real 1920x1080 screenshot."
+
+[players.player_1.secondary_bar]
+x = 853
+y = 1066
+w = 120
+h = 10
+kind = "secondary"
+fill_direction = "left_to_right"
+expected_color = "blue"
+min_confidence = 0.75
+notes = "Scaled from verified 1024x768 secondary bar."
+
+[players.player_2.portrait]
+x = 981
+y = 958
+w = 90
+h = 122
+target = "second_portrait"
+notes = "Scaled from 1024x768 profile and aligned with 1920x1080 reference portrait point."
+
+[players.player_2.hp_bar]
+x = 988
+y = 1058
+w = 81
+h = 6
+kind = "hp"
+fill_direction = "left_to_right"
+expected_color = "green"
+min_confidence = 0.75
+notes = "Scaled from verified 1024x768 HP bar. Requires visual verification on a real 1920x1080 screenshot."
+
+[players.player_2.secondary_bar]
+x = 988
+y = 1066
+w = 81
+h = 10
+kind = "secondary"
+fill_direction = "left_to_right"
+expected_color = "blue"
+min_confidence = 0.75
+notes = "Scaled from verified 1024x768 secondary bar."

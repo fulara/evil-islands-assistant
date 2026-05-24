@@ -2,71 +2,81 @@
 width = 1024
 height = 768
 layout = "evil-islands-1024x768"
-source = "screens/1024x768.png"
+source = "screens/first-bmp.png"
 
 [party_area]
-x = 430
-y = 640
-w = 170
-h = 128
-notes = "Bottom-center party portraits and bars."
+x = 486
+y = 649
+w = 49
+h = 119
+notes = "Bottom-center party portraits in the VM-native 1024x768 HUD variant."
 
 [players.player_1.portrait]
-x = 452
-y = 653
-w = 70
-h = 115
+x = 488
+y = 651
+w = 24
+h = 117
 target = "first_portrait"
-notes = "Approximate bottom-center first party portrait."
+notes = "Approximate left party portrait in the VM-native 1024x768 HUD variant."
 
 [players.player_1.hp_bar]
-x = 455
+x = 494
 y = 752
-w = 64
+w = 15
 h = 4
 kind = "hp"
 fill_direction = "left_to_right"
 expected_color = "green"
 min_confidence = 0.75
-notes = "Green HP run uses rows 752,754,755; row 753 is highlight/border and should be tolerated by pixel confidence logic."
+sample_row = 3
+sample_red = 0
+sample_green = 131
+sample_blue = 0
+sample_tolerance = 24
+notes = "Validated against screens/first-bmp.png. Green run is on rows 752, 754, 755 with a highlight row between them."
 
 [players.player_1.secondary_bar]
-x = 455
+x = 470
 y = 758
-w = 64
-h = 7
+w = 17
+h = 4
 kind = "secondary"
 fill_direction = "left_to_right"
 expected_color = "blue"
 min_confidence = 0.75
-notes = "Blue run uses rows 758,760,761,762,764 with intervening highlight/border rows."
+notes = "Approximate blue bar under the left party portrait in screens/first-bmp.png."
 
 [players.player_2.portrait]
-x = 523
-y = 681
-w = 48
-h = 87
+x = 518
+y = 651
+w = 18
+h = 117
 target = "second_portrait"
-notes = "Approximate bottom-center second party portrait."
+notes = "Approximate right party portrait in the VM-native 1024x768 HUD variant."
 
 [players.player_2.hp_bar]
-x = 527
+x = 519
 y = 752
-w = 43
+w = 15
 h = 4
 kind = "hp"
 fill_direction = "left_to_right"
 expected_color = "green"
 min_confidence = 0.75
-notes = "Green HP run uses rows 752,754,755; row 753 is highlight/border and should be tolerated by pixel confidence logic."
+sample_row = 3
+sample_red = 0
+sample_green = 131
+sample_blue = 0
+sample_tolerance = 24
+notes = "Validated against screens/first-bmp.png. Green run is on rows 752, 754, 755 with a highlight row between them."
 
 [players.player_2.secondary_bar]
-x = 527
+x = 512
 y = 758
-w = 43
-h = 7
+w = 22
+h = 4
 kind = "secondary"
 fill_direction = "left_to_right"
 expected_color = "blue"
 min_confidence = 0.75
-notes = "Blue run uses rows 758,760,761,762,764 with intervening highlight/border rows."
+notes = "Approximate blue bar under the right party portrait in screens/first-bmp.png."

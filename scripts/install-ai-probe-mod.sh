@@ -7,6 +7,7 @@ DLL="$ROOT/target/$TARGET/release/ai_probe_plugin.dll"
 EI_STARTER="${EI_STARTER:-$HOME/Games/ei-starter}"
 MOD_DIR="$EI_STARTER/mods/AIProbe"
 
+echo "Deprecated: plugin install is not the default automation flow. Use ai-probe-gui plus ai-probe-agent.exe unless you are doing plugin research." >&2
 if [[ ! -f "$DLL" ]]; then
   echo "Missing built DLL: $DLL" >&2
   echo "Run: $ROOT/scripts/build-ai-probe-plugin.sh" >&2
